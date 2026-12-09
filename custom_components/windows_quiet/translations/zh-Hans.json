@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接 Windows 静音桥",
+        "description": "填写运行着 PowerShell 静音桥的 Windows 主机地址。",
+        "data": {
+          "host": "主机或 IP 地址",
+          "port": "端口"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "连不上静音桥。请检查地址、端口，并确认桥脚本正在运行。"
+    },
+    "abort": {
+      "already_configured": "这个静音桥已经配置过了。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Windows 静音选项",
+        "data": {
+          "scan_interval": "轮询间隔（秒）"
+        }
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "quiet": {
+        "name": "静音模式"
+      }
+    }
+  }
+}

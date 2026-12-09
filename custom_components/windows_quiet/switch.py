@@ -1,0 +1,61 @@
+"""Switch platform for the Windows Quiet Mode integration."""
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.switch import SwitchEntity
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from . import QuietConfigEntry
+from .coordinator import QuietBridgeError, QuietCoordinator
+from .entity import QuietEntity
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: QuietConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the quiet-mode switch."""
+    async_add_entities([QuietSwitch(entry.runtime_data)])
+
+
+class QuietSwitch(QuietEntity, SwitchEntity):
+    """Switch that turns the Windows quiet profile on or off."""
+
+    _attr_translation_key = "quiet"
+    _attr_icon = "mdi:fan"
+
+    def __init__(self, coordinator: QuietCoordinator) -> None:
+        """Initialise the switch."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.bridge.endpoint_key}_quiet"
+
+    @property
+    def is_on(self) -> bool:
+        """Return True when quiet mode is active."""
+        return bool(self.coordinator.data and self.coordinator.data.quiet)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose the raw bridge answer so a card can render details."""
+        data = self.coordinator.data
+        return {"status_text": data.raw if data else ""}
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable quiet mode."""
+        await self._async_apply(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable quiet mode."""
+        await self._async_apply(False)
+
+    async def _async_apply(self, enable: bool) -> None:
+        """Ask the bridge to switch, then refresh the state right away."""
+        try:
+            await self.coordinator.bridge.async_set_quiet(enable)
+        except QuietBridgeError as err:
+            raise HomeAssistantError(f"Windows quiet bridge: {err}") from err
+        await self.coordinator.async_request_refresh()
