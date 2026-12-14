@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
+import json
 import logging
+from typing import Any
 
 import aiohttp
 
@@ -15,6 +17,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
+    METRICS_PATH,
     STATUS_PATH,
     TURN_OFF_PATH,
     TURN_ON_PATH,
@@ -33,6 +36,7 @@ class QuietStatus:
 
     quiet: bool
     raw: str
+    metrics: dict[str, Any] | None = None
 
 
 class QuietBridge:
@@ -87,6 +91,22 @@ class QuietBridge:
         """Return the current state reported by the bridge."""
         return self._parse_status(await self._async_get(STATUS_PATH))
 
+    async def async_get_metrics(self) -> dict[str, Any]:
+        """Return the read-only system metrics reported by the bridge."""
+        return self._parse_metrics(await self._async_get(METRICS_PATH))
+
+    @staticmethod
+    def _parse_metrics(text: str) -> dict[str, Any]:
+        try:
+            data = json.loads(text)
+        except ValueError as err:
+            raise QuietBridgeError(f"invalid metrics payload: {text[:120]!r}") from err
+        if not isinstance(data, dict):
+            raise QuietBridgeError("invalid metrics payload: not a JSON object")
+        if data.get("ok") is False:
+            raise QuietBridgeError(f"bridge metrics error: {data.get('error')}")
+        return data
+
     async def async_set_quiet(self, enable: bool) -> None:
         """Switch quiet mode on or off and verify the answer."""
         path = TURN_ON_PATH if enable else TURN_OFF_PATH
@@ -97,7 +117,7 @@ class QuietBridge:
 
 
 class QuietCoordinator(DataUpdateCoordinator[QuietStatus]):
-    """Poll the bridge for the current quiet-mode state."""
+    """Poll the bridge for the current quiet-mode state and system metrics."""
 
     config_entry: ConfigEntry
 
@@ -120,6 +140,13 @@ class QuietCoordinator(DataUpdateCoordinator[QuietStatus]):
 
     async def _async_update_data(self) -> QuietStatus:
         try:
-            return await self.bridge.async_get_status()
+            status = await self.bridge.async_get_status()
         except QuietBridgeError as err:
             raise UpdateFailed(str(err)) from err
+        try:
+            metrics = await self.bridge.async_get_metrics()
+        except QuietBridgeError as err:
+            # An older bridge without /quiet/metrics must not break the switch.
+            _LOGGER.debug("Metrics unavailable from %s: %s", self.bridge.endpoint_key, err)
+            return status
+        return replace(status, metrics=metrics)

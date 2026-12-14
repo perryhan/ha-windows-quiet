@@ -32,6 +32,20 @@
       "quiet": {
         "name": "静音模式"
       }
+    },
+    "sensor": {
+      "cpu_usage": {
+        "name": "CPU 使用率"
+      },
+      "memory_usage": {
+        "name": "内存使用率"
+      },
+      "volume": {
+        "name": "音量"
+      },
+      "fan_speed": {
+        "name": "风扇转速"
+      }
     }
   }
 }

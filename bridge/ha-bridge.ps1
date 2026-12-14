@@ -8,6 +8,7 @@
      GET /quiet/on      -> Balanced + AC max CPU 65% + boost off + passive cooling (writes JSON backup first)
      GET /quiet/off     -> AC max CPU back to 100%
      GET /quiet/restore?file=<path> -> restore a saved backup JSON
+     GET /quiet/metrics -> read-only JSON metrics (CPU load, memory, audio, fan when available)
    Access control: only loopback and the IPs in -Allow are served; everything else gets 403.
    All logic runs in-process (no nested powershell -File, which deadlocked).
    Does not kill processes or touch services.
@@ -28,6 +29,8 @@ $GUID_COOLING= '94d3a615-a899-4ac5-ae2b-e4d8f634367f'
 $BackupDir = Join-Path $env:LOCALAPPDATA 'windows-quiet-mode'
 $helper = Join-Path $PSScriptRoot 'audio-control.ps1'
 if (Test-Path $helper) { . $helper }
+$metricsHelper = Join-Path $PSScriptRoot 'metrics.ps1'
+if (Test-Path $metricsHelper) { . $metricsHelper }
 
 function Get-ActiveSchemeGuid {
   $out = powercfg /getactivescheme
@@ -117,10 +120,10 @@ function Invoke-Restore([string]$file) {
 $AllowList = @('127.0.0.1', '::1') + $Allow
 $Reason = @{ 200 = 'OK'; 400 = 'Bad Request'; 403 = 'Forbidden'; 404 = 'Not Found'; 500 = 'Internal Server Error' }
 
-function Send-Response($stream, [int]$code, [string]$text) {
+function Send-Response($stream, [int]$code, [string]$text, [string]$ContentType = 'text/plain; charset=utf-8') {
   $body = if ($null -eq $text) { '' } else { [string]$text }
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
-  $head = "HTTP/1.1 $code $($Reason[$code])`r`nContent-Type: text/plain; charset=utf-8`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n"
+  $head = "HTTP/1.1 $code $($Reason[$code])`r`nContent-Type: $ContentType`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n"
   $hb = [System.Text.Encoding]::ASCII.GetBytes($head)
   $stream.Write($hb, 0, $hb.Length)
   $stream.Write($bytes, 0, $bytes.Length)
@@ -151,6 +154,7 @@ try {
 
       $code = 200
       $body = ''
+      $contentType = 'text/plain; charset=utf-8'
       if ($AllowList -notcontains $remote) {
         $code = 403
         $body = "Forbidden: $remote is not in the allow list."
@@ -159,6 +163,15 @@ try {
           '/quiet/status' { $body = Get-StatusText }
           '/quiet/on' { $body = Invoke-QuietOn }
           '/quiet/off' { $body = Invoke-QuietOff }
+          '/quiet/metrics' {
+            if (Get-Command Get-MetricsJson -ErrorAction SilentlyContinue) {
+              $body = Get-MetricsJson
+              $contentType = 'application/json; charset=utf-8'
+            } else {
+              $code = 500
+              $body = 'Metrics helper metrics.ps1 is not loaded.'
+            }
+          }
           '/quiet/restore' {
             $m = [regex]::Match($q, '(?i)file=([^&]+)')
             if (-not $m.Success) { $code = 400; $body = 'Missing file= backup path.' }
@@ -167,10 +180,10 @@ try {
               $body = Invoke-Restore $f
             }
           }
-          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore.' }
+          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore|metrics.' }
         }
       }
-      Send-Response $stream $code $body
+      Send-Response $stream $code $body $contentType
     } catch {
       try { Send-Response $stream 500 ($_ | Out-String) } catch { }
     } finally {

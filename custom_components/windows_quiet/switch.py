@@ -12,6 +12,18 @@ from . import QuietConfigEntry
 from .coordinator import QuietBridgeError, QuietCoordinator
 from .entity import QuietEntity
 
+_METRIC_ATTRIBUTES = (
+    "cpu_percent",
+    "cpu_cap_percent",
+    "memory_percent",
+    "memory_total_mb",
+    "memory_used_mb",
+    "volume_percent",
+    "audio_muted",
+    "fan_rpm",
+    "fan_available",
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -40,9 +52,16 @@ class QuietSwitch(QuietEntity, SwitchEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose the raw bridge answer so a card can render details."""
+        """Expose the raw bridge answer plus the latest metrics for the card."""
         data = self.coordinator.data
-        return {"status_text": data.raw if data else ""}
+        attrs: dict[str, Any] = {"status_text": data.raw if data else ""}
+        metrics = data.metrics if data else None
+        if metrics:
+            for key in _METRIC_ATTRIBUTES:
+                value = metrics.get(key)
+                if value is not None:
+                    attrs[key] = value
+        return attrs
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable quiet mode."""

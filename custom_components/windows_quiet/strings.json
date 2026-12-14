@@ -32,6 +32,20 @@
       "quiet": {
         "name": "Quiet mode"
       }
+    },
+    "sensor": {
+      "cpu_usage": {
+        "name": "CPU usage"
+      },
+      "memory_usage": {
+        "name": "Memory usage"
+      },
+      "volume": {
+        "name": "Volume"
+      },
+      "fan_speed": {
+        "name": "Fan speed"
+      }
     }
   }
 }

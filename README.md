@@ -3,7 +3,8 @@
 把 Windows 主机的「静音模式」接进 Home Assistant：一键限制 CPU 最高频率、关闭性能提升、把风扇曲线交给被动散热，并可选择把系统音量静音。
 
 - 自定义集成（config flow，无 YAML）——原生 UI 即可添加
-- 自带 Lovelace 卡片（`windows-quiet-card`），无需 HACS 前端资源
+- 自带 Lovelace 卡片（`windows-quiet-card`），无需 HACS 前端资源；卡片同时显示当前 CPU 使用率、内存、音量和风扇转速
+- 只读系统指标：`/quiet/metrics` 由桥直接采样，每轮轮询（默认 30 秒）刷新传感器
 - 秒级响应：Windows 侧本地桥直接调 `powercfg`
 - 本集成只做「电源方案调优」，不杀进程、不改服务
 
@@ -15,7 +16,7 @@
 
 ```
 Home Assistant (容器/主机)
-        │  HTTP  GET /quiet/{on|off|status}
+        │  HTTP  GET /quiet/{on|off|status|metrics}
         ▼
 Windows 主机  8765  lan-proxy.py   ← / LAN 白名单网关（0.0.0.0:8765）
         │  HTTP 127.0.0.1:8766
@@ -24,7 +25,7 @@ Windows 主机  8765  lan-proxy.py   ← / LAN 白名单网关（0.0.0.0:8765）
 ```
 
 - `lan-proxy.py`：因为 Windows 防火墙通常拦截入站到 `powershell.exe`，但放行 `python.exe`，所以让 Python 做对外网关。默认只允许回环与白名单 IP。
-- `ha-bridge.ps1`：只监听 `127.0.0.1:8766`，执行 `powercfg` 并返回纯文本状态。
+- `ha-bridge.ps1`：只监听 `127.0.0.1:8766`，执行 `powercfg`、返回纯文本状态，并通过同目录的 `metrics.ps1` 输出 JSON 指标。
 
 ## 2. Windows 侧准备（一次性）
 
@@ -61,7 +62,11 @@ Windows 主机  8765  lan-proxy.py   ← / LAN 白名单网关（0.0.0.0:8765）
 
 | 实体 | 说明 |
 |---|---|
-| `switch.windows_quiet_<host>_quiet_mode` | 静音模式开关；属性 `status_text` 为桥返回的原始状态（ON/OFF） |
+| `switch.windows_quiet_<host>_quiet_mode` | 静音模式开关；属性 `status_text` 为桥返回的原始状态（ON/OFF），另带最新指标 `cpu_percent`、`cpu_cap_percent`、`memory_percent`、`memory_used_mb`、`memory_total_mb`、`volume_percent`、`audio_muted`、`fan_rpm`、`fan_available` |
+| `sensor.windows_quiet_<host>_cpu_usage` | CPU 使用率（%，0.5 秒采样） |
+| `sensor.windows_quiet_<host>_memory_usage` | 内存使用率（%），属性含已用/总内存（MB） |
+| `sensor.windows_quiet_<host>_volume` | 当前系统音量（%），属性 `muted` 表示是否静音 |
+| `sensor.windows_quiet_<host>_fan_speed` | 风扇转速（RPM）；系统不暴露读数时为「不可用」 |
 
 卡片：
 
@@ -70,7 +75,26 @@ type: custom:windows-quiet-card
 entity: switch.windows_quiet_192_168_3_3_quiet_mode
 ```
 
-卡片由集成自动注册（`/windows_quiet/quiet-card.js`），不需要手动添加资源。
+卡片由集成自动注册（`/windows_quiet/quiet-card.js`），不需要手动添加资源。点击卡片仍可切换静音模式；下方四块实时显示 CPU 使用率（附「CPU 上限」）、内存（含已用/总量）、音量（静音时标注「已静音」并换成静音喇叭图标）、风扇转速（无读数显示「暂无读数」）。指标读取失败或旧版桥没有 `/quiet/metrics` 时，开关照常工作，卡片显示占位符。
+
+### 指标从哪来、能到什么程度（0.2.0）
+
+桥的 `GET /quiet/metrics` 返回示例：
+
+```json
+{"ok":true,"timestamp":"2026-12-15T00:07:50+08:00","cpu_percent":7.7,"cpu_cap_percent":65,"memory_percent":56.6,"memory_total_mb":32536,"memory_used_mb":18422,"volume_percent":63,"audio_muted":true,"fan_rpm":null,"fan_available":false}
+```
+
+| 指标 | 数据来源 | 说明 |
+|---|---|---|
+| CPU 使用率 | `kernel32!GetSystemTimes` 两次采样间隔 0.5 秒 | 普通用户权限即可读取；采样期间桥的其它请求会排队约 0.5 秒 |
+| CPU 上限 | 当前电源方案 AC 的 `PROCTHROTTLEMAX` | 静音开启时 65%，关闭时通常 100% |
+| 内存使用率 | `kernel32!GlobalMemoryStatusEx` | 附总内存/已用内存（MB） |
+| 音量 / 静音 | Core Audio `IAudioEndpointVolume`（复用 `audio-control.ps1`） | 标量音量 ×100；静音时保留原音量数值，同时 `audio_muted` 为 true |
+| 风扇转速 | WMI `Win32_Fan.DesiredSpeed` | **多数主板对普通用户不暴露 RPM**：本项目所在的 Z790M AORUS ELITE 上三个 `Win32_Fan` 实例的 `DesiredSpeed` 为空、无 RPM 字段，`Win32_TemperatureProbe` 也为空，`MSAcpi_ThermalZoneTemperature` 拒绝访问。因此传感器显示「不可用」，需要管理员权限的硬件监控（如 LibreHardwareMonitor / GCC）才能读到真实转速；桥的 JSON 里 `fan_rpm` 为 `null`、`fan_available` 为 `false`。若以后 firmware/WMI 暴露了数值，传感器会自动显示，无需改集成。 |
+
+- 所有指标都只是**读**，不改音量、不调整风扇、不改电源方案。
+- 协调器每轮先取 `/quiet/status`，再取 `/quiet/metrics`；指标请求失败只影响传感器，不影响开关状态。
 
 ## 5. 选项
 

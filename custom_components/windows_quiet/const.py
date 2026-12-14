@@ -19,5 +19,6 @@ MANUFACTURER: Final = "Windows Quiet Mode"
 MODEL: Final = "PowerShell bridge (powercfg + audio)"
 
 STATUS_PATH: Final = "/quiet/status"
+METRICS_PATH: Final = "/quiet/metrics"
 TURN_ON_PATH: Final = "/quiet/on"
 TURN_OFF_PATH: Final = "/quiet/off"
