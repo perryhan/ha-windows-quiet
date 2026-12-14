@@ -3,8 +3,10 @@
    Quiet switch ON: apply the WorkBuddy windows-quiet-mode profile via the skill script.
  .DESCRIPTION
    Equivalent to: powershell -ExecutionPolicy Bypass -File apply-quiet.ps1
-   The skill script writes a JSON backup first, then caps AC max CPU to 65%,
-   disables turbo boost and sets passive cooling on Balanced. No admin needed.
+   The skill script writes a JSON backup first, then applies the deep quiet
+   profile on Balanced: AC max CPU 65%, turbo boost off, passive cooling,
+   1800 MHz AC frequency cap for CPU classes 0 and 1, scheduler policy 3.
+   No admin needed.
 #>
 [CmdletBinding()]
 param()

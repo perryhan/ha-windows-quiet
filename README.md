@@ -1,6 +1,6 @@
 # Windows Quiet Mode for Home Assistant
 
-把 Windows 主机的「静音模式」接进 Home Assistant：一键限制 CPU 最高频率、关闭性能提升、把风扇曲线交给被动散热，并可选择把系统音量静音。
+把 Windows 主机的「静音模式」接进 Home Assistant：一键收紧 CPU 的 AC 最高频率（性能核与能效核各 1800 MHz）、优先调度高效核心、关闭性能提升、采用被动散热并把系统音量静音。
 
 - 自定义集成（config flow，无 YAML）——原生 UI 即可添加
 - 自带 Lovelace 卡片（`windows-quiet-card`），无需 HACS 前端资源；卡片同时显示当前 CPU 使用率、内存、音量和风扇转速
@@ -63,7 +63,7 @@ Windows 主机  8765  lan-proxy.py   ← / LAN 白名单网关（0.0.0.0:8765）
 | 实体 | 说明 |
 |---|---|
 | `switch.windows_quiet_<host>_quiet_mode` | 静音模式开关；属性 `status_text` 为桥返回的原始状态（ON/OFF），另带最新指标 `cpu_percent`、`cpu_cap_percent`、`memory_percent`、`memory_used_mb`、`memory_total_mb`、`volume_percent`、`audio_muted`、`fan_rpm`、`fan_available` |
-| `sensor.windows_quiet_<host>_cpu_usage` | CPU 使用率（%，0.5 秒采样） |
+| `sensor.windows_quiet_<host>_cpu_usage` | CPU 使用率（%，0.5 秒采样）；`cpu_cap_percent` 仍表示处理器最大状态百分比（静音时 65），不是实测频率 |
 | `sensor.windows_quiet_<host>_memory_usage` | 内存使用率（%），属性含已用/总内存（MB） |
 | `sensor.windows_quiet_<host>_volume` | 当前系统音量（%），属性 `muted` 表示是否静音 |
 | `sensor.windows_quiet_<host>_fan_speed` | 风扇转速（RPM）；系统不暴露读数时为「不可用」 |
@@ -77,7 +77,7 @@ entity: switch.windows_quiet_192_168_3_3_quiet_mode
 
 卡片由集成自动注册（`/windows_quiet/quiet-card.js`），不需要手动添加资源。点击卡片仍可切换静音模式；下方四块实时显示 CPU 使用率（附「CPU 上限」）、内存（含已用/总量）、音量（静音时标注「已静音」并换成静音喇叭图标）、风扇转速（无读数显示「暂无读数」）。指标读取失败或旧版桥没有 `/quiet/metrics` 时，开关照常工作，卡片显示占位符。
 
-### 指标从哪来、能到什么程度（0.2.0）
+### 指标从哪来、能到什么程度（0.3.0）
 
 桥的 `GET /quiet/metrics` 返回示例：
 
@@ -104,12 +104,19 @@ entity: switch.windows_quiet_192_168_3_3_quiet_mode
 
 | 电源项 | GUID | 静音时 | 恢复时 |
 |---|---|---|---|
-| 处理器最大状态 (AC) | `bc5038f7-23e0-4960-96da-33abaf5935ec` | 65 % | 100 % |
-| 处理器性能提升模式 | `be337238-0d82-4146-a960-4f3749d470c7` | 0（禁用） | 保持原值 |
-| 系统散热方式 | `94d3a615-a899-4ac5-ae2b-e4d8f634367f` | 被动（Passive） | 保持原值 |
-| 系统音量 | — | 静音（旧音量写进备份） | 还原 |
+| 处理器最大状态 (AC) | `bc5038f7-23e0-4960-96da-33abaf5935ec` | 65 % | 从备份还原 |
+| 处理器性能提升模式 | `be337238-0d82-4146-a960-4f3749d470c7` | 0（禁用） | 从备份还原 |
+| 系统散热方式 (AC) | `94d3a615-a899-4ac5-ae2b-e4d8f634367f` | 0（被动 Passive） | 从备份还原 |
+| AC 最大频率 / 类别 0 | `75b0ae3f-bce0-45a7-8c89-c9611c25e100` | 1800 MHz | 从备份还原；旧备份无此项则 0（不限） |
+| AC 最大频率 / 类别 1 | `75b0ae3f-bce0-45a7-8c89-c9611c25e101` | 1800 MHz | 从备份还原；旧备份无此项则 0（不限） |
+| 异构调度策略 (AC) | `93b8b6dc-0698-4d1c-9ee4-0644e900c85d` | 3（高效处理器） | 从备份还原；旧备份无此项则 5（自动） |
+| 系统音量 | — | 静音（旧音量单独写进音频备份） | 还原 |
 
-每次 `on` 之前都会把当前电源项导出为 JSON 备份，位于 `%LOCALAPPDATA%\windows-quiet-mode\`。
+两项 AC 频率上限分别对应性能核与能效核；只设处理器最大状态 65% 时，本机实测仍会跑到约 3007 MHz，因此 0.3.0 增加了设置 `PROCFREQMAX` / `PROCFREQMAX1` 与调度策略，让上限真正生效。可在桥启动时用参数 `-MaxFrequencyMhz`（0–20000，默认 1800，0 表示不限）和 `-SchedulerPolicy`（0–5，默认 3）调整深静音档。
+
+桥在 `on` 时若检测到当前最大状态已是 65%，视为「已经静音」，不会覆盖之前真正的静音前备份。完整流程生效（最大状态、被动散热、调度策略与两项频率上限全部匹配）时 `/quiet/status` 才返回 `ON`。`off` 会从最新的有效备份 `power-backup-YYYYMMDD-HHMMSS.json` 还原这些 AC/DC 电源项、切回备份里的方案，并恢复音量；手工实验生成的 `power-backup-manual-*.json` 会被忽略。备份位于 `%LOCALAPPDATA%\windows-quiet-mode\`。
+
+**实测参考（本机 i7-13700K，2026-12-15）**：Windows Energy Meter 的 RAPL 封装功率 5 次均值，原始约 23.5 W、约 3007 MHz；深静音档约 12.9 W、约 1822 MHz，封装功率约降 45%。这是 CPU 侧的功率/频率代理指标，不是声压测量。真正的风扇最低转速由 BIOS/EC 决定，本集成不会改写 BIOS/风扇曲线，也不能保证完全无声。
 
 ## 7. 排错
 
