@@ -8,6 +8,7 @@ const STRINGS = {
     on: 'Quiet mode is on',
     off: 'Quiet mode is off',
     hint: 'Tap to toggle',
+    onHint: 'Returning only sends a reminder; quiet stays on',
     unavailable: 'Unavailable',
     noEntity: 'No quiet switch found',
     cpu: 'CPU usage',
@@ -25,6 +26,7 @@ const STRINGS = {
     on: '静音已开启',
     off: '静音已关闭',
     hint: '点击切换',
+    onHint: '回座只提醒，不会自动解除静音',
     unavailable: '实体不可用',
     noEntity: '没有找到静音开关',
     cpu: 'CPU 使用率',
@@ -178,13 +180,16 @@ class WindowsQuietCard extends HTMLElement {
     const state = q('state');
     const badge = q('badge');
     const bar = q('bar');
+    const sub = q('sub');
 
     const attrs = (st && st.attributes) || {};
     const available = !!st && st.state !== 'unavailable' && st.state !== 'unknown';
     const on = !!st && st.state === 'on';
     card.classList.toggle('on', on);
+    card.classList.remove('paused');
     icon.className = 'icon-wrap ' + (on ? 'on' : 'off');
     state.className = 'state ' + (available ? (on ? 'on' : 'off') : 'off');
+    sub.textContent = s.hint;
 
     const cpu = this._num(attrs.cpu_percent);
     const mem = this._num(attrs.memory_percent);
@@ -209,6 +214,7 @@ class WindowsQuietCard extends HTMLElement {
       state.textContent = (on ? s.on : s.off) + (limit !== null ? ' · ' + s.cap + ' ' + Math.round(limit) + '%' : '');
       badge.textContent = on ? 'ON' : 'OFF';
       badge.className = 'badge ' + (on ? 'on' : 'off');
+      if (available && on) sub.textContent = s.onHint;
     }
 
     const setBar = (name, pct) => {
@@ -271,6 +277,6 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: 'windows-quiet-card',
   name: 'Windows Quiet Mode',
-  description: 'Toggle the Windows quiet profile and see CPU, memory, volume and fan data.',
+  description: 'Toggle the Windows quiet profile and view CPU, memory, volume and fan data.',
   preview: false
 });

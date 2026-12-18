@@ -31,6 +31,14 @@
     "switch": {
       "quiet": {
         "name": "Quiet mode"
+      },
+      "activity_guard": {
+        "name": "Return reminder"
+      }
+    },
+    "number": {
+      "guard_idle_seconds": {
+        "name": "Away threshold"
       }
     },
     "sensor": {

@@ -22,3 +22,8 @@ STATUS_PATH: Final = "/quiet/status"
 METRICS_PATH: Final = "/quiet/metrics"
 TURN_ON_PATH: Final = "/quiet/on"
 TURN_OFF_PATH: Final = "/quiet/off"
+GUARD_PATH: Final = "/quiet/guard"
+
+DEFAULT_GUARD_IDLE_SECONDS: Final = 120
+MIN_GUARD_IDLE_SECONDS: Final = 15
+MAX_GUARD_IDLE_SECONDS: Final = 3600

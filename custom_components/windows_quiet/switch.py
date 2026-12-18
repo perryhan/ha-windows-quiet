@@ -24,14 +24,27 @@ _METRIC_ATTRIBUTES = (
     "fan_available",
 )
 
+_GUARD_ATTRIBUTES = (
+    "quiet_requested",
+    "quiet_applied",
+    "user_idle_seconds",
+    "activity_guard_enabled",
+    "activity_guard_idle_seconds",
+    "activity_guard_alive",
+    "activity_guard_active",
+    "activity_suspended",
+    "suspended_reason",
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: QuietConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the quiet-mode switch."""
-    async_add_entities([QuietSwitch(entry.runtime_data)])
+    """Set up the quiet-mode switch and its activity guard switch."""
+    coordinator = entry.runtime_data
+    async_add_entities([QuietSwitch(coordinator), QuietGuardSwitch(coordinator)])
 
 
 class QuietSwitch(QuietEntity, SwitchEntity):
@@ -61,6 +74,10 @@ class QuietSwitch(QuietEntity, SwitchEntity):
                 value = metrics.get(key)
                 if value is not None:
                     attrs[key] = value
+            for key in _GUARD_ATTRIBUTES:
+                value = metrics.get(key)
+                if value is not None:
+                    attrs[key] = value
         return attrs
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -77,4 +94,58 @@ class QuietSwitch(QuietEntity, SwitchEntity):
             await self.coordinator.bridge.async_set_quiet(enable)
         except QuietBridgeError as err:
             raise HomeAssistantError(f"Windows quiet bridge: {err}") from err
+        await self.coordinator.async_request_refresh()
+
+
+class QuietGuardSwitch(QuietEntity, SwitchEntity):
+    """Enable or disable the return-to-desk reminder."""
+
+    _attr_translation_key = "activity_guard"
+    _attr_icon = "mdi:account-clock"
+
+    def __init__(self, coordinator: QuietCoordinator) -> None:
+        """Initialise the guard switch."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.bridge.endpoint_key}_activity_guard"
+
+    def _metrics(self) -> dict[str, Any]:
+        data = self.coordinator.data
+        if not data or not data.metrics:
+            return {}
+        return data.metrics
+
+    @property
+    def available(self) -> bool:
+        """Return False when the connected bridge has no activity guard."""
+        return super().available and self._metrics().get("activity_guard_enabled") is not None
+
+    @property
+    def is_on(self) -> bool:
+        """Return True when the activity guard is enabled."""
+        return self._metrics().get("activity_guard_enabled") is True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose the guard heartbeat and the requested/applied quiet state."""
+        metrics = self._metrics()
+        attrs: dict[str, Any] = {}
+        for key in _GUARD_ATTRIBUTES:
+            value = metrics.get(key)
+            if value is not None:
+                attrs[key] = value
+        return attrs
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable the activity guard."""
+        await self._async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable return reminders; quiet mode itself is unchanged."""
+        await self._async_set_enabled(False)
+
+    async def _async_set_enabled(self, enabled: bool) -> None:
+        try:
+            await self.coordinator.bridge.async_set_guard(enabled=enabled)
+        except QuietBridgeError as err:
+            raise HomeAssistantError(f"Windows quiet return reminder: {err}") from err
         await self.coordinator.async_request_refresh()

@@ -20,7 +20,7 @@ from .frontend import async_register_frontend
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.NUMBER]
 
 QuietConfigEntry = ConfigEntry[QuietCoordinator]
 

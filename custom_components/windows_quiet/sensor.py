@@ -136,7 +136,7 @@ class QuietSensor(QuietEntity, SensorEntity):
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     attrs[name] = float(value)
         elif key == "fan_rpm":
-            attrs["available"] = False
+            attrs["available"] = self.native_value is not None
         return attrs
 
     def _metric_by_key(self, name: str) -> Any:

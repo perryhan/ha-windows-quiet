@@ -31,6 +31,14 @@
     "switch": {
       "quiet": {
         "name": "静音模式"
+      },
+      "activity_guard": {
+        "name": "回座提醒"
+      }
+    },
+    "number": {
+      "guard_idle_seconds": {
+        "name": "离开判定时间"
       }
     },
     "sensor": {

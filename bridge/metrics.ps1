@@ -32,6 +32,17 @@ public static class WQMetricsNative {
   }
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+  [StructLayout(LayoutKind.Sequential)]
+  struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+  public static double IdleSeconds() {
+    LASTINPUTINFO l = new LASTINPUTINFO();
+    l.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+    if (!GetLastInputInfo(ref l)) return -1;
+    uint idle = unchecked((uint)Environment.TickCount - l.dwTime);
+    return Math.Round(idle / 1000.0, 1);
+  }
   static ulong U(FILETIME ft) { return ((ulong)ft.High << 32) | ft.Low; }
   public static double CpuPercent(int ms) {
     FILETIME i1, k1, u1, i2, k2, u2;
@@ -74,6 +85,7 @@ function Get-MetricsObject {
     audio_muted = $null
     fan_rpm = $null
     fan_available = $false
+    user_idle_seconds = $null
   }
   if (-not $script:WQMetricsReady) {
     $metrics['ok'] = $false
@@ -108,6 +120,7 @@ function Get-MetricsObject {
       }
     }
   } catch { $metrics['audio_muted'] = $null; $metrics['volume_percent'] = $null }
+  try { $idle = [WQMetricsNative]::IdleSeconds(); if ($idle -ge 0) { $metrics['user_idle_seconds'] = [double]$idle } } catch { }
   try {
     $fans = @(Get-CimInstance -ClassName Win32_Fan -ErrorAction SilentlyContinue)
     $rpms = @()

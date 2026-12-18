@@ -17,7 +17,10 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
+    GUARD_PATH,
+    MAX_GUARD_IDLE_SECONDS,
     METRICS_PATH,
+    MIN_GUARD_IDLE_SECONDS,
     STATUS_PATH,
     TURN_OFF_PATH,
     TURN_ON_PATH,
@@ -112,8 +115,51 @@ class QuietBridge:
         path = TURN_ON_PATH if enable else TURN_OFF_PATH
         expected = "QUIET ON" if enable else "QUIET OFF"
         text = (await self._async_get(path)).upper()
-        if expected not in text:
+        # Accept only the bridge's complete success marker, not a failed
+        # command that happens to begin with the state name.
+        if not (text == expected or text.startswith(expected + " DONE AT ")):
             raise QuietBridgeError(f"bridge rejected {path}: {text[:200]}")
+
+    @staticmethod
+    def _parse_guard(text: str) -> dict[str, Any]:
+        """Parse the JSON answer of the activity guard endpoint."""
+        try:
+            data = json.loads(text)
+        except ValueError as err:
+            raise QuietBridgeError(f"invalid guard payload: {text[:120]!r}") from err
+        if not isinstance(data, dict):
+            raise QuietBridgeError("invalid guard payload: not a JSON object")
+        return data
+
+    async def async_set_guard(
+        self,
+        *,
+        enabled: bool | None = None,
+        idle_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        """Update the Windows activity guard and verify the echoed settings."""
+        params: list[str] = []
+        if enabled is not None:
+            params.append("enabled=" + ("true" if enabled else "false"))
+        if idle_seconds is not None:
+            idle_seconds = int(idle_seconds)
+            if not MIN_GUARD_IDLE_SECONDS <= idle_seconds <= MAX_GUARD_IDLE_SECONDS:
+                raise QuietBridgeError(
+                    "idle_seconds must be between "
+                    f"{MIN_GUARD_IDLE_SECONDS} and {MAX_GUARD_IDLE_SECONDS}"
+                )
+            params.append(f"idle_seconds={idle_seconds}")
+        path = GUARD_PATH + ("?" + "&".join(params) if params else "")
+        data = self._parse_guard(await self._async_get(path))
+        if enabled is not None and data.get("enabled") is not enabled:
+            raise QuietBridgeError(
+                f"guard setting was not accepted: wanted enabled={enabled}, got {data!r}"
+            )
+        if idle_seconds is not None and data.get("idle_resume_seconds") != idle_seconds:
+            raise QuietBridgeError(
+                f"guard setting was not accepted: wanted idle_seconds={idle_seconds}, got {data!r}"
+            )
+        return data
 
 
 class QuietCoordinator(DataUpdateCoordinator[QuietStatus]):

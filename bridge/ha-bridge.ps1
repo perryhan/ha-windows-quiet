@@ -23,6 +23,7 @@ param(
   [ValidateRange(0,5)][int]$SchedulerPolicy = 3
 )
 $ErrorActionPreference = 'Stop'
+Set-Content -LiteralPath (Join-Path $PSScriptRoot 'ha-bridge.pid') -Value $PID -Encoding ASCII -NoNewline
 $SUB = '54533251-82be-4824-96c1-47b60b740d00'
 $GUID_MAX    = 'bc5038f7-23e0-4960-96da-33abaf5935ec'
 $GUID_MIN    = '893dee8e-2bef-41e0-89c6-b55d0929964c'
@@ -48,8 +49,8 @@ function Get-PowerAcValue([string]$scheme, [string]$guid) {
   if (-not (Test-Path $p)) { return $null }
   return (Get-ItemProperty -Path $p).ACSettingIndex
 }
-function Get-StatusText {
-  # Machine-readable state for Home Assistant: ON only when the complete quiet profile is active.
+function Get-PhysicalStatusText {
+  # Physical power state: ON only when the complete quiet profile is actually applied.
   $scheme = Get-ActiveSchemeGuid
   if (-not $scheme) { return 'OFF' }
   $maxAc = Get-MaxAc $scheme
@@ -61,11 +62,63 @@ function Get-StatusText {
   }
   return 'ON'
 }
+function Read-JsonFile([string]$path, $default) {
+  if (-not (Test-Path -LiteralPath $path)) { return $default }
+  try {
+    $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $default }
+    return ($raw | ConvertFrom-Json)
+  } catch { return $default }
+}
+function Write-JsonAtomic([string]$path, $obj) {
+  $tmp = $path + '.tmp'
+  ($obj | ConvertTo-Json -Depth 8 -Compress) | Set-Content -LiteralPath $tmp -Encoding UTF8
+  Move-Item -LiteralPath $tmp -Destination $path -Force
+}
+function Get-GuardConfig {
+  $raw = Read-JsonFile $GuardConfigFile $null
+  $enabled = $true
+  $idle = 120
+  if ($null -ne $raw) {
+    if ($null -ne $raw.enabled) { $enabled = [bool]$raw.enabled }
+    if ($null -ne $raw.idle_resume_seconds) {
+      $v = [int]$raw.idle_resume_seconds
+      if ($v -ge 15 -and $v -le 3600) { $idle = $v }
+    }
+  }
+  return [pscustomobject]@{ enabled = $enabled; idle_resume_seconds = $idle }
+}
+function Save-GuardConfig([bool]$enabled, [int]$idle) {
+  if ($idle -lt 15 -or $idle -gt 3600) { throw 'idle_resume_seconds must be between 15 and 3600.' }
+  Write-JsonAtomic $GuardConfigFile ([ordered]@{ enabled = $enabled; idle_resume_seconds = $idle; updated = (Get-Date).ToString('o') })
+}
+function Save-ModeState($state) {
+  Write-JsonAtomic $ModeStateFile ([ordered]@{
+    wanted = [bool]$state.wanted
+    applied = [bool]$state.applied
+    suspended = [bool]$state.suspended
+    reason = [string]$state.reason
+    session_backup = [string]$state.session_backup
+    updated = (Get-Date).ToString('o')
+  })
+}
+function Get-GuardHeartbeat {
+  return (Read-JsonFile $GuardHeartFile $null)
+}
+function Test-GuardAlive {
+  $hb = Get-GuardHeartbeat
+  if ($null -eq $hb) { return $false }
+  try { return (((Get-Date) - [datetime]$hb.last_seen).TotalSeconds -le 15) } catch { return $false }
+}
+function Get-StatusText {
+  # ON means quiet mode is requested and stays applied until /quiet/off.
+  return $(if ((Get-ModeState).wanted) { 'ON' } else { 'OFF' })
+}
 function Set-QuietAc([string]$guid, [int]$value) {
   powercfg /setacvalueindex SCHEME_BALANCED $SUB $guid $value | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "powercfg /setacvalueindex failed for $guid=$value (exit $LASTEXITCODE)" }
 }
-function Invoke-QuietOn {
+function New-PowerBackup {
   $scheme = Get-ActiveSchemeGuid
   $settings = @{}
   $fallbackAc = @{ $GUID_FREQ0 = 0; $GUID_FREQ1 = 0; $GUID_SCHED = 5 }
@@ -78,45 +131,34 @@ function Invoke-QuietOn {
       $settings[$g] = [pscustomobject]@{ AC = $ac; DC = $null }
     }
   }
+  if (-not (Test-Path $BackupDir)) { New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null }
+  $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $backupFile = Join-Path $BackupDir "power-backup-$stamp.json"
   $backup = [pscustomobject]@{ timestamp = (Get-Date).ToString('s'); activeScheme = $scheme; settings = $settings }
-  if ("$(Get-MaxAc $scheme)" -eq '65') {
-    # Already quiet: do not overwrite the real pre-quiet backup with 65% values.
-    $backupFile = '(already quiet, existing backup kept)'
-  } else {
-    if (-not (Test-Path $BackupDir)) { New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null }
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $backupFile = Join-Path $BackupDir "power-backup-$stamp.json"
-    $backup | ConvertTo-Json -Depth 5 | Set-Content -Path $backupFile -Encoding UTF8
+  $backup | ConvertTo-Json -Depth 5 | Set-Content -Path $backupFile -Encoding UTF8
+  return $backupFile
+}
+function Get-ModeState {
+  $raw = Read-JsonFile $ModeStateFile $null
+  if ($null -eq $raw) {
+    $applied = ((Get-PhysicalStatusText) -eq 'ON')
+    return [pscustomobject]@{ wanted = $applied; applied = $applied; suspended = $false; reason = ''; session_backup = $null }
   }
-  powercfg /setactive SCHEME_BALANCED | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "powercfg /setactive failed with exit $LASTEXITCODE" }
-  Set-QuietAc $GUID_MAX 65
-  Set-QuietAc $GUID_BOOST 0
-  Set-QuietAc $GUID_COOLING 0
-  Set-QuietAc $GUID_FREQ0 $MaxFrequencyMhz
-  Set-QuietAc $GUID_FREQ1 $MaxFrequencyMhz
-  Set-QuietAc $GUID_SCHED $SchedulerPolicy
-  powercfg /setactive SCHEME_BALANCED | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "powercfg /setactive failed with exit $LASTEXITCODE" }
-  $lines = @("QUIET ON done at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "Backup: $backupFile", "AC max CPU=65%, turbo boost off, AC frequency cap=$MaxFrequencyMhz MHz (performance + efficiency classes), scheduler policy=$SchedulerPolicy, passive cooling.")
-  if (Get-Command Set-AudioMute -ErrorAction SilentlyContinue) { $lines += (Set-AudioMute) }
-  return ($lines -join "`n")
+  $sb = ''
+  if ($raw.PSObject.Properties.Name -contains 'session_backup' -and $null -ne $raw.session_backup) { $sb = [string]$raw.session_backup }
+  return [pscustomobject]@{
+    wanted = [bool]$raw.wanted
+    applied = [bool]$raw.applied
+    suspended = [bool]$raw.suspended
+    reason = [string]$raw.reason
+    session_backup = $sb
+  }
 }
-function Get-LatestBackup {
-  if (-not (Test-Path $BackupDir)) { return $null }
-  return Get-ChildItem -Path $BackupDir -Filter 'power-backup-*.json' -File |
-    Where-Object { $_.Name -match '^power-backup-[0-9]{8}-[0-9]{6}[.]json$' } |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-}
-function Get-MaxAc([string]$scheme) {
-  return Get-PowerAcValue $scheme $GUID_MAX
-}
-function Invoke-QuietOff {
-  $lines = @("QUIET OFF done at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
-  $file = Get-LatestBackup
+function Restore-PowerState([string]$path) {
+  $lines = @()
   $fallbackAc = @{ $GUID_FREQ0 = 0; $GUID_FREQ1 = 0; $GUID_SCHED = 5 }
-  if ($file) {
-    $data = Get-Content -Path $file.FullName -Raw | ConvertFrom-Json
+  if ($path -and (Test-Path -LiteralPath $path)) {
+    $data = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
     $scheme = $data.activeScheme
     $count = 0
     foreach ($p in $data.settings.PSObject.Properties) {
@@ -131,7 +173,7 @@ function Invoke-QuietOff {
       }
     }
     if ($scheme) { powercfg /setactive $scheme | Out-Null }
-    $lines += "Restored from $($file.Name): scheme $scheme, $count AC values."
+    $lines += "Restored from $(Split-Path -Leaf $path): scheme $scheme, $count AC values."
   } else {
     Set-QuietAc $GUID_MAX 100
     Set-QuietAc $GUID_FREQ0 0
@@ -143,6 +185,127 @@ function Invoke-QuietOff {
   }
   if (Get-Command Restore-Audio -ErrorAction SilentlyContinue) { $lines += (Restore-Audio) }
   return ($lines -join "`n")
+}
+function Invoke-ApplyQuiet {
+  $state = Get-ModeState
+  if (-not $state.wanted) { return 'Quiet mode is not requested.' }
+  $backupFile = $state.session_backup
+  $newBackup = $false
+  if (-not $backupFile -or -not (Test-Path -LiteralPath $backupFile)) {
+    $backupFile = New-PowerBackup
+    $newBackup = $true
+  }
+  powercfg /setactive SCHEME_BALANCED | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "powercfg /setactive failed with exit $LASTEXITCODE" }
+  Set-QuietAc $GUID_MAX 65
+  Set-QuietAc $GUID_BOOST 0
+  Set-QuietAc $GUID_COOLING 0
+  Set-QuietAc $GUID_FREQ0 $MaxFrequencyMhz
+  Set-QuietAc $GUID_FREQ1 $MaxFrequencyMhz
+  Set-QuietAc $GUID_SCHED $SchedulerPolicy
+  powercfg /setactive SCHEME_BALANCED | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "powercfg /setactive failed with exit $LASTEXITCODE" }
+  $lines = @("QUIET ON done at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "Backup: $backupFile", "AC max CPU=65%, turbo boost off, AC frequency cap=$MaxFrequencyMhz MHz (performance + efficiency classes), scheduler policy=$SchedulerPolicy, passive cooling.")
+  if ($newBackup) { $lines[0] = "QUIET ON done at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" }
+  if (Get-Command Set-AudioMute -ErrorAction SilentlyContinue) { $lines += (Set-AudioMute) }
+  $state.applied = $true
+  $state.suspended = $false
+  $state.reason = ''
+  $state.session_backup = $backupFile
+  Save-ModeState $state
+  return ($lines -join "`n")
+}
+function Invoke-QuietOn {
+  $state = Get-ModeState
+  if (-not $state.wanted) { $state.applied = $false; $state.suspended = $false; $state.reason = ''; $state.session_backup = '' }
+  $state.wanted = $true
+  $state.suspended = $false
+  $state.reason = ''
+  Save-ModeState $state
+  return Invoke-ApplyQuiet
+}
+function Invoke-SuspendQuiet {
+  # Compatibility no-op for an older guard process. Activity never releases quiet mode.
+  return 'Quiet mode stays applied; use /quiet/off to restore.'
+}
+function Get-LatestBackup {
+  if (-not (Test-Path $BackupDir)) { return $null }
+  return Get-ChildItem -Path $BackupDir -Filter 'power-backup-*.json' -File |
+    Where-Object { $_.Name -match '^power-backup-[0-9]{8}-[0-9]{6}[.]json$' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
+function Get-MaxAc([string]$scheme) {
+  return Get-PowerAcValue $scheme $GUID_MAX
+}
+function Invoke-QuietOff {
+  $state = Get-ModeState
+  $wasActive = ($state.applied -or ((Get-PhysicalStatusText) -eq 'ON'))
+  $lines = @("QUIET OFF done at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+  if ($wasActive) {
+    $path = $state.session_backup
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) {
+      $f = Get-LatestBackup
+      if ($f) { $path = $f.FullName }
+    }
+    $lines += Restore-PowerState $path
+  } else {
+    $lines += 'Already at normal power state; nothing to restore.'
+  }
+  $state.wanted = $false
+  $state.applied = $false
+  $state.suspended = $false
+  $state.reason = ''
+  $state.session_backup = ''
+  Save-ModeState $state
+  return ($lines -join "`n")
+}
+function Get-GuardView {
+  $cfg = Get-GuardConfig
+  $state = Get-ModeState
+  $hb = Get-GuardHeartbeat
+  return [ordered]@{
+    enabled = [bool]$cfg.enabled
+    idle_resume_seconds = [int]$cfg.idle_resume_seconds
+    alive = (Test-GuardAlive)
+    wanted = [bool]$state.wanted
+    applied = [bool]$state.applied
+    suspended = [bool]$state.suspended
+    reason = [string]$state.reason
+    idle_seconds = $(if ($null -ne $hb -and $null -ne $hb.idle_seconds) { [double]$hb.idle_seconds } else { $null })
+    active = $(if ($null -ne $hb -and $null -ne $hb.active) { [bool]$hb.active } else { $null })
+  }
+}
+function Invoke-GuardConfig([string]$q) {
+  $cfg = Get-GuardConfig
+  $changed = $false
+  $m = [regex]::Match($q, '(?i)[?&]enabled=([^&]+)')
+  if ($m.Success) {
+    $v = $m.Groups[1].Value.ToLower()
+    if ($v -in @('1','true','yes','on')) { $cfg.enabled = $true }
+    elseif ($v -in @('0','false','no','off')) { $cfg.enabled = $false }
+    else { throw 'enabled must be true/false.' }
+    $changed = $true
+  }
+  $m = [regex]::Match($q, '(?i)[?&]idle_seconds=([0-9]+)')
+  if ($m.Success) { $cfg.idle_resume_seconds = [int]$m.Groups[1].Value; $changed = $true }
+  if ($changed) { Save-GuardConfig $cfg.enabled $cfg.idle_resume_seconds }
+  return ((Get-GuardView) | ConvertTo-Json -Compress -Depth 4)
+}
+function Get-RuntimeMetricsJson {
+  $m = Get-MetricsObject
+  $cfg = Get-GuardConfig
+  $state = Get-ModeState
+  $hb = Get-GuardHeartbeat
+  $m['quiet_requested'] = [bool]$state.wanted
+  $m['quiet_applied'] = [bool]$state.applied
+  $m['activity_guard_enabled'] = [bool]$cfg.enabled
+  $m['activity_guard_idle_seconds'] = [int]$cfg.idle_resume_seconds
+  $m['activity_guard_alive'] = (Test-GuardAlive)
+  $m['activity_suspended'] = [bool]$state.suspended
+  $m['suspended_reason'] = [string]$state.reason
+  if ($null -ne $hb -and $null -ne $hb.idle_seconds) { $m['user_idle_seconds'] = [double]$hb.idle_seconds }
+  if ($null -ne $hb -and $null -ne $hb.active) { $m['activity_guard_active'] = [bool]$hb.active } else { $m['activity_guard_active'] = $null }
+  return ($m | ConvertTo-Json -Compress -Depth 5)
 }
 function Invoke-Restore([string]$file) {
   if (-not (Test-Path $file)) { throw "Backup not found: $file" }
@@ -161,6 +324,12 @@ function Invoke-Restore([string]$file) {
   return ("Restored from {0}" -f $file)
 }
 
+$ModeStateFile = Join-Path $PSScriptRoot 'quiet-mode.json'
+$GuardConfigFile = Join-Path $PSScriptRoot 'quiet-guard.json'
+$GuardHeartFile = Join-Path $PSScriptRoot 'quiet-activity-guard.json'
+$bootState = Get-ModeState
+if (-not (Test-Path -LiteralPath $ModeStateFile)) { Save-ModeState $bootState }
+if (-not (Test-Path -LiteralPath $GuardConfigFile)) { Save-GuardConfig $true 120 }
 $AllowList = @('127.0.0.1', '::1') + $Allow
 $Reason = @{ 200 = 'OK'; 400 = 'Bad Request'; 403 = 'Forbidden'; 404 = 'Not Found'; 500 = 'Internal Server Error' }
 
@@ -207,9 +376,12 @@ try {
           '/quiet/status' { $body = Get-StatusText }
           '/quiet/on' { $body = Invoke-QuietOn }
           '/quiet/off' { $body = Invoke-QuietOff }
+          '/quiet/guard' { $body = Invoke-GuardConfig $q; $contentType = 'application/json; charset=utf-8' }
+          '/quiet/_apply' { $body = Invoke-ApplyQuiet }
+          '/quiet/_suspend' { $body = Invoke-SuspendQuiet }
           '/quiet/metrics' {
-            if (Get-Command Get-MetricsJson -ErrorAction SilentlyContinue) {
-              $body = Get-MetricsJson
+            if (Get-Command Get-RuntimeMetricsJson -ErrorAction SilentlyContinue) {
+              $body = Get-RuntimeMetricsJson
               $contentType = 'application/json; charset=utf-8'
             } else {
               $code = 500
@@ -224,7 +396,7 @@ try {
               $body = Invoke-Restore $f
             }
           }
-          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore|metrics.' }
+          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore|metrics|guard.' }
         }
       }
       Send-Response $stream $code $body $contentType

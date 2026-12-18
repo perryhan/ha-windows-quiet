@@ -21,7 +21,7 @@ LISTEN_HOST = "0.0.0.0"
 LISTEN_PORT = 8765
 UPSTREAM_HOST = "127.0.0.1"
 UPSTREAM_PORT = 8766
-ALLOW = ("192.168.3.168", "192.168.3.169")
+ALLOW = ()
 
 # The PowerShell bridge handles one connection at a time, so a /quiet/on or
 # /quiet/off (5-6s of powercfg work) makes concurrent /quiet/status calls time

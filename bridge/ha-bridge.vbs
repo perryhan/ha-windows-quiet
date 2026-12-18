@@ -1,10 +1,9 @@
-' ascii-only: start ha-bridge.ps1 hidden in one layer, remember PID for stop control
+' ascii-only: start ha-bridge.ps1 hidden in one layer. PID file is written by ha-bridge.ps1 itself.
 Option Explicit
-Dim fso, sh, here, bridge, pidFile, obj
+Dim fso, sh, here, bridge
 Set fso = CreateObject("Scripting.FileSystemObject")
 here = fso.GetParentFolderName(WScript.ScriptFullName)
 bridge = here & "\ha-bridge.ps1"
-pidFile = here & "\ha-bridge.pid"
 Set sh = CreateObject("WScript.Shell")
-Set obj = sh.Exec("powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & bridge & """")
-fso.OpenTextFile(pidFile, 2, True).Write CStr(obj.ProcessID)
+' Run with window style 0 so PowerShell does not attach a visible Windows Terminal window.
+sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & bridge & """", 0, False
