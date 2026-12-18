@@ -49,7 +49,14 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # keep the console quiet-ish but auditable
-        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+        # pythonw.exe starts with sys.stderr = None. Do not let optional request
+        # logging fail the handler before it sends a response.
+        if sys.stderr is None:
+            return
+        try:
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+        except Exception:
+            pass
 
     def _reply(self, code, body, ctype="text/plain; charset=utf-8"):
         raw = body.encode("utf-8")
@@ -88,7 +95,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Connection", "close")
                     self.end_headers()
                     self.wfile.write(raw)
-                    sys.stderr.write("status: served cached copy (%.0fs old): %s\n" % (age, exc))
+                    if sys.stderr is not None:
+                        try:
+                            sys.stderr.write("status: served cached copy (%.0fs old): %s\n" % (age, exc))
+                        except Exception:
+                            pass
                     return
             self._reply(502, "Upstream bridge unavailable: %s" % exc)
             return
@@ -106,8 +117,13 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     srv.daemon_threads = True
-    print("quiet LAN gate listening on %s:%d -> %s:%d (allow: %s)"
-          % (LISTEN_HOST, LISTEN_PORT, UPSTREAM_HOST, UPSTREAM_PORT, ", ".join(ALLOW)), flush=True)
+    banner = ("quiet LAN gate listening on %s:%d -> %s:%d (allow: %s)"
+              % (LISTEN_HOST, LISTEN_PORT, UPSTREAM_HOST, UPSTREAM_PORT, ", ".join(ALLOW)))
+    if sys.stdout is not None:
+        try:
+            print(banner, flush=True)
+        except Exception:
+            pass
     srv.serve_forever()
 
 

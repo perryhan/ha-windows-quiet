@@ -10,16 +10,20 @@ from dataclasses import dataclass
 import importlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
+import hashlib
 import io
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import types
 from typing import Generic, TypeVar
 import unittest
 from unittest.mock import patch
+import zipfile
+from urllib.parse import parse_qs, urlsplit
 
 REPO = Path(__file__).resolve().parents[1]
 PKG = REPO / "custom_components" / "windows_quiet"
@@ -79,14 +83,14 @@ def _install_stubs():
     mod = _module("homeassistant")
     mod.HomeAssistant = type("HomeAssistant", (), {})
     mod = _module("homeassistant.config_entries")
-    mod.ConfigEntry = type("ConfigEntry", (), {})
+    mod.ConfigEntry = type("ConfigEntry", (), {"__class_getitem__": classmethod(lambda cls, item: cls)})
     mod.ConfigFlow = type("ConfigFlow", (), {})
     mod.ConfigFlowResult = dict
     mod.OptionsFlow = type("OptionsFlow", (), {})
     _module("homeassistant.core", HomeAssistant=sys.modules["homeassistant"].HomeAssistant, callback=lambda f: f)
     exc = _module("homeassistant.exceptions")
     exc.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
-    _module("homeassistant.const", PERCENTAGE="%", UnitOfTime=types.SimpleNamespace(SECONDS="s"))
+    _module("homeassistant.const", PERCENTAGE="%", UnitOfTime=types.SimpleNamespace(SECONDS="s"), Platform=types.SimpleNamespace(SWITCH="switch", SENSOR="sensor", NUMBER="number"))
     helpers = _module("homeassistant.helpers")
     helpers.__path__ = []
     _module(
@@ -104,7 +108,15 @@ def _install_stubs():
         "homeassistant.helpers.aiohttp_client",
         async_get_clientsession=lambda hass: None,
     )
+    registry = types.SimpleNamespace(async_get_entity_id=lambda *args: None)
+    entity_registry = _module("homeassistant.helpers.entity_registry", async_get=lambda hass: registry)
+    # Each popup-pairing test sets the registry/get_url stubs explicitly.
+    _module("homeassistant.helpers.network", get_url=lambda hass: "http://ha.example:8123/")
+    helpers.entity_registry = entity_registry
+    helpers.network = sys.modules["homeassistant.helpers.network"]
     _module("homeassistant.components")
+    _module("homeassistant.components.frontend", add_extra_js_url=lambda hass, url: None)
+    _module("homeassistant.components.http", StaticPathConfig=lambda **kwargs: kwargs)
     comp = _module("homeassistant.components.switch", SwitchEntity=type("SwitchEntity", (), {}))
     _module(
         "homeassistant.components.number",
@@ -241,6 +253,58 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
             bridge, _ = bridge_with(FakeResponse(payload))
             with self.subTest(payload=payload, kwargs=kwargs), self.assertRaises(QuietBridgeError):
                 await bridge.async_set_guard(**kwargs)
+
+    async def test_pairing_echo_validation_and_encoding(self):
+        settings_url = "http://ha.example:8123/config/entities?more-info-entity-id=switch.windows_quiet_quiet_host_quiet_mode&more-info-view=settings"
+        echo = json.dumps({"ok": True, "settings_url": settings_url, "source": "home_assistant"})
+        bridge, session = bridge_with(FakeResponse(echo))
+        result = await bridge.async_set_pairing(settings_url)
+        self.assertEqual(result["source"], "home_assistant")
+        requested = urlsplit(session.calls[0][0])
+        self.assertEqual((requested.scheme, requested.netloc, requested.path), ("http", "quiet-host:8765", "/quiet/pair"))
+        self.assertEqual(parse_qs(requested.query)["settings_url"], [settings_url])
+        self.assertEqual(session.calls[0][1].total, 10)
+        for payload in (
+            '{"ok":false,"error":"bad url"}',
+            '{"ok":true,"settings_url":"http://evil.example/"}',
+            '{"ok":true}',
+            'not json',
+            '[]',
+        ):
+            bridge, _ = bridge_with(FakeResponse(payload))
+            with self.subTest(payload=payload), self.assertRaises(QuietBridgeError):
+                await bridge.async_set_pairing(settings_url)
+
+    async def test_setup_pairs_the_registered_switch_on_ha_url(self):
+        setup = types.ModuleType("windows_quiet_setup_probe")
+        setup.__package__ = "windows_quiet"
+        setup.__file__ = str(PKG / "__init__.py")
+        exec(compile((PKG / "__init__.py").read_text(encoding="utf-8"), setup.__file__, "exec"), setup.__dict__)
+        entity_id = "switch.windows_quiet_quiet_host_quiet_mode"
+        expected = "http://ha.example:8123/config/entities?" + "more-info-entity-id=" + "switch.windows_quiet_quiet_host_quiet_mode" + "&more-info-view=settings"
+        echo = json.dumps({"ok": True, "settings_url": expected, "source": "home_assistant"})
+        bridge, session = bridge_with(FakeResponse(echo))
+        coordinator = types.SimpleNamespace(bridge=bridge)
+
+        def find_entity(platform, domain, unique_id):
+            self.assertEqual((platform, domain, unique_id), ("switch", "windows_quiet", "quiet-host:8765_quiet"))
+            return entity_id
+
+        registry = types.SimpleNamespace(async_get_entity_id=find_entity)
+        with patch.object(sys.modules["homeassistant.helpers.entity_registry"], "async_get", return_value=registry):
+            await setup._async_pair_popup(object(), coordinator)
+        self.assertEqual(len(session.calls), 1)
+        requested = urlsplit(session.calls[0][0])
+        self.assertEqual(parse_qs(requested.query)["settings_url"], [expected])
+        self.assertTrue(expected.endswith("more-info-view=settings"))
+
+        # A missing entity, old bridge, or network failure is optional: setup continues.
+        registry.async_get_entity_id = lambda *args: None
+        with patch.object(sys.modules["homeassistant.helpers.entity_registry"], "async_get", return_value=registry):
+            await setup._async_pair_popup(object(), coordinator)
+        bridge_fail, _ = bridge_with(FakeResponse("HTTP 404", status=404))
+        with patch.object(sys.modules["homeassistant.helpers.entity_registry"], "async_get", return_value=types.SimpleNamespace(async_get_entity_id=lambda *a: entity_id)):
+            await setup._async_pair_popup(object(), types.SimpleNamespace(bridge=bridge_fail))
 
     async def test_coordinator_degrades_when_metrics_fail(self):
         metrics = '{"ok":true,"cpu_percent":12.5,"fan_rpm":null}'
@@ -475,6 +539,13 @@ class ProxyTests(unittest.TestCase):
             self.assertTrue(p.allowed("192.168.1.50"))
             self.assertFalse(p.allowed("192.168.1.51"))
 
+    def test_request_logging_tolerates_pythonw_without_stderr(self):
+        p = self.proxy
+        handler = object.__new__(p.Handler)
+        handler.client_address = ("127.0.0.1", 12345)
+        with patch.object(p.sys, "stderr", None):
+            p.Handler.log_message(handler, '"GET /quiet/status HTTP/1.1" %s', 200)
+
     def make_handler(self, path, address="127.0.0.1"):
         p = self.proxy
         class Capture(p.Handler):
@@ -562,7 +633,7 @@ class RepositoryContracts(unittest.TestCase):
         manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
         hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["domain"], "windows_quiet")
-        self.assertEqual(manifest["version"], "0.5.0")
+        self.assertEqual(manifest["version"], "0.6.0")
         self.assertEqual(manifest["iot_class"], "local_polling")
         self.assertEqual(hacs["name"], "Windows Quiet Mode")
         en = json.loads((PKG / "translations" / "en.json").read_text(encoding="utf-8"))
@@ -582,6 +653,9 @@ class RepositoryContracts(unittest.TestCase):
         required = re.findall(r"'([^']+)'", match.group(1))
         self.assertIn("quiet-return-popup.ps1", required)
         self.assertNotIn("quiet-return-toast.ps1", required)
+        self.assertNotIn("-WindowStyle Hidden -Wait", text)
+        self.assertNotIn("schtasks.exe /Query", text)
+        self.assertIn("Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue", text)
         for name in required:
             self.assertTrue((REPO / "bridge" / name).is_file(), name)
         for name in ("quiet-return-popup.ps1", "quiet-watchdog.vbs", "ha-bridge.vbs"):
@@ -612,6 +686,89 @@ class RepositoryContracts(unittest.TestCase):
         version = re.search(r"CARD_VERSION\s*=\s*['\"]([^'\"]+)", backend).group(1)
         self.assertIn(version, js.splitlines()[0] if js.startswith("//") else js)
         self.assertIn("windows-quiet-card", js)
+
+
+class OnboardingContracts(unittest.TestCase):
+    """Release, installer, and automatic-pairing documentation contracts."""
+
+    def test_validation_workflows_follow_hacs_prerequisites(self):
+        manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("http", manifest["dependencies"])
+        self.assertIn("frontend", manifest["dependencies"])
+        validate = (REPO / ".github" / "workflows" / "validate.yml").read_text(encoding="utf-8")
+        hassfest = (REPO / ".github" / "workflows" / "hassfest.yml").read_text(encoding="utf-8")
+        self.assertIn("hacs/action@main", validate)
+        self.assertIn("category: integration", validate)
+        self.assertNotIn("ignore:", validate)
+        self.assertIn("home-assistant/actions/hassfest@master", hassfest)
+        for workflow in (validate, hassfest):
+            self.assertIn("permissions: {}", workflow)
+            self.assertIn("workflow_dispatch", workflow)
+            self.assertIn("cron:", workflow)
+        self.assertTrue((PKG / "brand" / "icon.png").is_file())
+
+    def test_windows_installer_version_and_payload_match_repo(self):
+        manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
+        installer = (REPO / "windows" / "Install-WindowsQuiet.ps1").read_text(encoding="ascii")
+        launcher = (REPO / "windows" / "Install-WindowsQuiet.cmd").read_text(encoding="ascii")
+        self.assertRegex(installer, r"\$version\s*=\s*'" + re.escape(manifest["version"]) + "'")
+        self.assertIn('%~dp0Install-WindowsQuiet.ps1', launcher)
+        self.assertIn('-ExecutionPolicy Bypass', launcher)
+        match = re.search(r"\$runtimeFiles\s*=\s*@\((.*?)\)", installer, re.S)
+        self.assertIsNotNone(match)
+        names = re.findall(r"'([^']+)'", match.group(1))
+        expected = {"audio-control.ps1", "ha-bridge.ps1", "ha-bridge.vbs", "lan-proxy.py", "metrics.ps1", "quiet-activity-guard.ps1", "quiet-activity-guard.vbs", "quiet-return-popup.ps1", "quiet-watchdog.ps1", "quiet-watchdog.vbs", "install.ps1"}
+        self.assertEqual(set(names), expected)
+        self.assertEqual(len(names), len(expected))
+        for name in names:
+            self.assertTrue((REPO / "bridge" / name).is_file(), name)
+        # Existing scheduled-task installs must upgrade in place, including the Store Python runtime name.
+        self.assertIn("function Find-InstalledBridgeDir", installer)
+        self.assertIn("Get-ScheduledTask -TaskName 'WindowsQuietWatchdog'", installer)
+        self.assertIn("upgrading in place", installer)
+        self.assertIn("python[0-9.]+", installer)
+        self.assertIn("Find-Python -ExistingDir $target", installer)
+        for behavior in ("Python.Python.3.12", "--scope user", "WindowsQuietWatchdog", "quiet-bridge-version.txt", "InstallDir", "Win32_Process"):
+            self.assertIn(behavior, installer, behavior)
+
+    def test_windows_bundle_is_reproducible_and_exact(self):
+        spec = importlib.util.spec_from_file_location("wq_bundle_probe", str(REPO / "windows" / "build_bundle.py"))
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        with tempfile.TemporaryDirectory() as tmp:
+            first, sums = builder.build(Path(tmp))
+            digest = hashlib.sha256(first.read_bytes()).hexdigest()
+            second, _ = builder.build(Path(tmp))
+            self.assertEqual(digest, hashlib.sha256(second.read_bytes()).hexdigest())
+            self.assertEqual(sums.read_text(encoding="ascii").strip(), digest + "  " + first.name)
+            with zipfile.ZipFile(first) as archive:
+                self.assertIsNone(archive.testzip())
+                names = archive.namelist()
+                self.assertEqual(len(names), 14)
+                self.assertIn("Install-WindowsQuiet.cmd", names)
+                self.assertIn("Install-WindowsQuiet.ps1", names)
+                self.assertIn("README.txt", names)
+                for name in names:
+                    if name.startswith("bridge/"):
+                        source = (REPO / "bridge" / name.split("/", 1)[1]).read_bytes()
+                    else:
+                        source = (REPO / "windows" / name).read_bytes()
+                    self.assertEqual(archive.read(name), source, name)
+                self.assertFalse(any(".bak-" in name or "toast" in name for name in names))
+
+    def test_pairing_is_documented_and_popup_prefers_ha_settings(self):
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("/quiet/pair", readme)
+        self.assertIn("quiet-pair.json", readme)
+        popup = (REPO / "bridge" / "quiet-return-popup.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("quiet-popup.json", popup)
+        self.assertIn("quiet-pair.json", popup)
+        self.assertLess(popup.index("'quiet-popup.json'"), popup.index("'quiet-pair.json'"))
+        bridge = (REPO / "bridge" / "ha-bridge.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("function Invoke-PairPopup", bridge)
+        self.assertIn("'/quiet/pair'", bridge)
+        self.assertIn("source = 'home_assistant'", bridge)
+        self.assertIn("http", bridge)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from datetime import timedelta
 import json
 import logging
 from typing import Any
+from urllib.parse import urlencode
 
 import aiohttp
 
@@ -21,6 +22,7 @@ from .const import (
     MAX_GUARD_IDLE_SECONDS,
     METRICS_PATH,
     MIN_GUARD_IDLE_SECONDS,
+    PAIR_PATH,
     STATUS_PATH,
     TURN_OFF_PATH,
     TURN_ON_PATH,
@@ -159,6 +161,14 @@ class QuietBridge:
             raise QuietBridgeError(
                 f"guard setting was not accepted: wanted idle_seconds={idle_seconds}, got {data!r}"
             )
+        return data
+
+    async def async_set_pairing(self, settings_url: str) -> dict[str, Any]:
+        """Ask the bridge to remember the popup link to this entry's settings."""
+        query = urlencode({"settings_url": settings_url})
+        data = self._parse_guard(await self._async_get(f"{PAIR_PATH}?{query}"))
+        if data.get("ok") is not True or data.get("settings_url") != settings_url:
+            raise QuietBridgeError(f"bridge did not accept pairing: {data!r}")
         return data
 
 

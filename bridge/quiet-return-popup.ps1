@@ -8,12 +8,16 @@ $logFile = Join-Path $here 'quiet-return-popup.log'
 function Write-PopupLog([string]$m) {
   try { Add-Content -LiteralPath $logFile -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) -Encoding ASCII } catch {}
 }
-$cfgFile = Join-Path $here 'quiet-popup.json'
-if (Test-Path -LiteralPath $cfgFile) {
-  try {
-    $cfg = [System.IO.File]::ReadAllText($cfgFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-    if (-not [string]::IsNullOrWhiteSpace([string]$cfg.settings_url)) { $SettingsUrl = [string]$cfg.settings_url }
-  } catch { Write-PopupLog ('config-error ' + $_.Exception.Message) }
+# Manual quiet-popup.json is the fallback. HA pairing in quiet-pair.json takes
+# precedence so the integration can keep the settings link up to date.
+foreach ($cfgName in @('quiet-popup.json', 'quiet-pair.json')) {
+  $cfgFile = Join-Path $here $cfgName
+  if (Test-Path -LiteralPath $cfgFile) {
+    try {
+      $cfg = [System.IO.File]::ReadAllText($cfgFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+      if (-not [string]::IsNullOrWhiteSpace([string]$cfg.settings_url)) { $SettingsUrl = ([string]$cfg.settings_url).Trim() }
+    } catch { Write-PopupLog ('config-error ' + $cfgName + ' ' + $_.Exception.Message) }
+  }
 }
 $mutex = New-Object System.Threading.Mutex($false, 'Local\WindowsQuietReturnPopup')
 $owned = $false
@@ -118,7 +122,7 @@ public sealed class QuietToastForm : Form {
   if ([string]::IsNullOrWhiteSpace($SettingsUrl)) {
     $btnOpen.Enabled = $false
     $btnOpen.BackColor = [System.Drawing.Color]::FromArgb(176, 190, 184)
-    $note.Text = '尚未配置设置页地址：请在本目录的 quiet-popup.json 中填写 settings_url。'
+    $note.Text = '尚未配置设置页地址：请在 Home Assistant 添加集成完成自动关联，或在本目录 quiet-popup.json 填写 settings_url。'
   }
   $btnLater.Add_Click({ $script:popupResult = 'later'; Write-PopupLog 'action=later'; $form.Close() })
   $btnOpen.Add_Click({

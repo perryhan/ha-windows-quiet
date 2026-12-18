@@ -23,6 +23,7 @@ METRICS_PATH: Final = "/quiet/metrics"
 TURN_ON_PATH: Final = "/quiet/on"
 TURN_OFF_PATH: Final = "/quiet/off"
 GUARD_PATH: Final = "/quiet/guard"
+PAIR_PATH: Final = "/quiet/pair"
 
 DEFAULT_GUARD_IDLE_SECONDS: Final = 120
 MIN_GUARD_IDLE_SECONDS: Final = 15

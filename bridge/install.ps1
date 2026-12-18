@@ -34,10 +34,9 @@ $legacyTasks = @('WindowsQuietBridge', 'WindowsQuietLanProxy', 'WindowsQuietGuar
 
 if ($Uninstall) {
   foreach ($t in @($taskWatchdog) + $legacyTasks) {
-    & schtasks.exe /Query /TN $t *> $null
-    if ($LASTEXITCODE -eq 0) {
+    if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
       & schtasks.exe /Delete /TN $t /F *> $null
-      Write-Host "removed task: $t"
+      if ($LASTEXITCODE -eq 0) { Write-Host "removed task: $t" }
     }
   }
   return
@@ -88,16 +87,19 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($portFile, [string]$Port, $utf8NoBom)
 
 # Replace the old ONLOGON tasks with a single self-healing per-minute task.
+# Query through the ScheduledTasks module: absent legacy tasks must not be an error.
 foreach ($t in $legacyTasks) {
-  & schtasks.exe /Query /TN $t *> $null
-  if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN $t /F *> $null }
+  if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
+    & schtasks.exe /Delete /TN $t /F *> $null
+  }
 }
 & schtasks.exe /Create /TN $taskWatchdog /SC MINUTE /MO 1 /RL LIMITED /F /TR ('wscript.exe //nologo "' + $watchdogVbs + '"') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "could not register scheduled task $taskWatchdog (exit $LASTEXITCODE)" }
 Write-Host "task   : $taskWatchdog (every minute)"
 
 # Start the watchdog now; it starts the bridge, proxy and guard if needed.
-Start-Process -FilePath 'wscript.exe' -ArgumentList ('//nologo "' + $watchdogVbs + '"') -WindowStyle Hidden -Wait
+# Do not wait for wscript: its watchdog keeps running in the background.
+Start-Process -FilePath 'wscript.exe' -ArgumentList ('//nologo "' + $watchdogVbs + '"') -WindowStyle Hidden
 $status = $null
 for ($i = 0; $i -lt 15 -and -not $status; $i++) {
   try {

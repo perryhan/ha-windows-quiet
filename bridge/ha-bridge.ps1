@@ -9,6 +9,7 @@
      GET /quiet/off     -> restore the pre-quiet AC/DC processor settings from backup
      GET /quiet/restore?file=<path> -> restore a saved backup JSON
      GET /quiet/metrics -> read-only JSON metrics (CPU load, memory, audio, fan when available)
+      GET /quiet/pair?settings_url=... -> remember the HA settings link for the return popup
    Access control: only loopback and the IPs in -Allow are served; everything else gets 403.
    All logic runs in-process (no nested powershell -File, which deadlocked).
    Does not kill processes or touch services.
@@ -291,6 +292,34 @@ function Invoke-GuardConfig([string]$q) {
   if ($changed) { Save-GuardConfig $cfg.enabled $cfg.idle_resume_seconds }
   return ((Get-GuardView) | ConvertTo-Json -Compress -Depth 4)
 }
+function Invoke-PairPopup([string]$q) {
+  # Home Assistant calls this after creating the config entry. Keep the
+  # generated URL separate from a hand-written quiet-popup.json override.
+  try {
+    $m = [regex]::Match($q, '(?i)[?&]settings_url=([^&]+)')
+    if (-not $m.Success) { throw 'Missing settings_url.' }
+    $url = [System.Uri]::UnescapeDataString($m.Groups[1].Value).Trim()
+    if ($url.Length -gt 2048) { throw 'settings_url is too long.' }
+    $uri = [System.Uri]$url
+    if ($uri.Scheme -notin @('http', 'https') -or [string]::IsNullOrWhiteSpace($uri.Host)) {
+      throw 'settings_url must be an absolute http(s) URL.'
+    }
+    $entityId = ''
+    $em = [regex]::Match($q, '(?i)[?&]entity_id=([^&]+)')
+    if ($em.Success) { $entityId = [System.Uri]::UnescapeDataString($em.Groups[1].Value) }
+    $pair = [ordered]@{
+      ok = $true
+      settings_url = $url
+      entity_id = $entityId
+      source = 'home_assistant'
+      updated = (Get-Date).ToString('o')
+    }
+    Write-JsonAtomic (Join-Path $PSScriptRoot 'quiet-pair.json') $pair
+    return ($pair | ConvertTo-Json -Compress -Depth 4)
+  } catch {
+    return (@{ ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
+  }
+}
 function Get-RuntimeMetricsJson {
   $m = Get-MetricsObject
   $cfg = Get-GuardConfig
@@ -377,6 +406,7 @@ try {
           '/quiet/on' { $body = Invoke-QuietOn }
           '/quiet/off' { $body = Invoke-QuietOff }
           '/quiet/guard' { $body = Invoke-GuardConfig $q; $contentType = 'application/json; charset=utf-8' }
+          '/quiet/pair' { $body = Invoke-PairPopup $q; $contentType = 'application/json; charset=utf-8' }
           '/quiet/_apply' { $body = Invoke-ApplyQuiet }
           '/quiet/_suspend' { $body = Invoke-SuspendQuiet }
           '/quiet/metrics' {
@@ -396,7 +426,7 @@ try {
               $body = Invoke-Restore $f
             }
           }
-          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore|metrics|guard.' }
+          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore|metrics|guard|pair.' }
         }
       }
       Send-Response $stream $code $body $contentType
