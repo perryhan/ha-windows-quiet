@@ -21,10 +21,17 @@
     "step": {
       "init": {
         "title": "Windows 静音选项",
+        "description": "设置轮询间隔和每日定时：到开始时间开启静音，到结束时间关闭静音。结束时间早于开始时间表示跨午夜；定时默认关闭。",
         "data": {
-          "scan_interval": "轮询间隔（秒）"
+          "scan_interval": "轮询间隔（秒）",
+          "schedule_enabled": "启用每日定时",
+          "schedule_start": "开始时间（开启静音）",
+          "schedule_end": "结束时间（关闭静音）"
         }
       }
+    },
+    "error": {
+      "invalid_schedule": "开始和结束时间不能相同，请使用 24 小时制。"
     }
   },
   "entity": {
@@ -33,7 +40,7 @@
         "name": "静音模式"
       },
       "activity_guard": {
-        "name": "回座提醒"
+        "name": "回到电脑时提醒"
       }
     },
     "number": {

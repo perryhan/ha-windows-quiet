@@ -2,23 +2,32 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from urllib.parse import urlencode
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_time_change
 
 from .const import (
     CONF_HOST,
     CONF_PORT,
     CONF_SCAN_INTERVAL,
+    CONF_SCHEDULE_ENABLED,
+    CONF_SCHEDULE_START,
+    CONF_SCHEDULE_END,
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_SCHEDULE_ENABLED,
+    DEFAULT_SCHEDULE_START,
+    DEFAULT_SCHEDULE_END,
     DOMAIN,
 )
 from .coordinator import QuietBridge, QuietBridgeError, QuietCoordinator
 from .frontend import async_register_frontend
+from .schedule import normalize_schedule, parse_clock
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,11 +49,66 @@ async def async_setup_entry(hass: HomeAssistant, entry: QuietConfigEntry) -> boo
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator
+    _async_register_schedule(hass, entry, coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     await async_register_frontend(hass)
     await _async_pair_popup(hass, coordinator)
     return True
+
+
+def _async_register_schedule(
+    hass: HomeAssistant, entry: QuietConfigEntry, coordinator: QuietCoordinator
+) -> None:
+    """Register the two daily boundaries of the built-in quiet schedule."""
+    options = entry.options
+    if not options.get(CONF_SCHEDULE_ENABLED, DEFAULT_SCHEDULE_ENABLED):
+        return
+    try:
+        start_raw, end_raw = normalize_schedule(
+            options.get(CONF_SCHEDULE_START, DEFAULT_SCHEDULE_START),
+            options.get(CONF_SCHEDULE_END, DEFAULT_SCHEDULE_END),
+        )
+        start = parse_clock(start_raw)
+        end = parse_clock(end_raw)
+    except ValueError as err:
+        _LOGGER.warning("Quiet schedule ignored for %s: %s", coordinator.bridge.endpoint_key, err)
+        return
+
+    async def _async_apply_scheduled(_now=None, *, enable: bool) -> None:
+        try:
+            await coordinator.bridge.async_set_quiet(enable)
+        except QuietBridgeError as err:
+            _LOGGER.warning(
+                "Scheduled quiet %s failed for %s: %s",
+                "on" if enable else "off",
+                coordinator.bridge.endpoint_key,
+                err,
+            )
+            return
+        _LOGGER.info(
+            "Scheduled quiet %s at %s for %s",
+            "on" if enable else "off",
+            _now,
+            coordinator.bridge.endpoint_key,
+        )
+        await coordinator.async_request_refresh()
+
+    for boundary, enable, label in ((start, True, "start"), (end, False, "end")):
+        unsub = async_track_time_change(
+            hass,
+            partial(_async_apply_scheduled, enable=enable),
+            hour=boundary.hour,
+            minute=boundary.minute,
+            second=boundary.second,
+        )
+        entry.async_on_unload(unsub)
+        _LOGGER.debug(
+            "Registered quiet schedule %s at %s for %s",
+            label,
+            boundary.strftime("%H:%M:%S"),
+            coordinator.bridge.endpoint_key,
+        )
 
 
 async def _async_pair_popup(

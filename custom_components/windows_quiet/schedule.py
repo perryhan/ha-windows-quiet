@@ -1,0 +1,30 @@
+"""Pure helpers for the integration's daily quiet schedule."""
+from __future__ import annotations
+
+from datetime import time
+import re
+from typing import Any
+
+_CLOCK = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?$")
+
+
+def parse_clock(value: Any) -> time:
+    """Parse the HH:MM or HH:MM:SS string produced by a time selector."""
+    if isinstance(value, time):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("time must be an HH:MM or HH:MM:SS string")
+    match = _CLOCK.fullmatch(value.strip())
+    if match is None:
+        raise ValueError("time must use 24-hour HH:MM or HH:MM:SS format")
+    hour, minute, second = match.groups()
+    return time(int(hour), int(minute), int(second or 0))
+
+
+def normalize_schedule(start: Any, end: Any) -> tuple[str, str]:
+    """Return canonical clock strings and reject an empty day window."""
+    start_time = parse_clock(start)
+    end_time = parse_clock(end)
+    if start_time == end_time:
+        raise ValueError("schedule start and end must be different")
+    return start_time.strftime("%H:%M:%S"), end_time.strftime("%H:%M:%S")

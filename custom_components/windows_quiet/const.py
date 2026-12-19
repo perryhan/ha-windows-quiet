@@ -8,9 +8,15 @@ DOMAIN: Final = "windows_quiet"
 CONF_HOST: Final = "host"
 CONF_PORT: Final = "port"
 CONF_SCAN_INTERVAL: Final = "scan_interval"
+CONF_SCHEDULE_ENABLED: Final = "schedule_enabled"
+CONF_SCHEDULE_START: Final = "schedule_start"
+CONF_SCHEDULE_END: Final = "schedule_end"
 
 DEFAULT_PORT: Final = 8765
 DEFAULT_SCAN_INTERVAL: Final = 30
+DEFAULT_SCHEDULE_ENABLED: Final = False
+DEFAULT_SCHEDULE_START: Final = "23:00:00"
+DEFAULT_SCHEDULE_END: Final = "08:00:00"
 MIN_SCAN_INTERVAL: Final = 5
 MAX_SCAN_INTERVAL: Final = 3600
 DEFAULT_TIMEOUT: Final = 10

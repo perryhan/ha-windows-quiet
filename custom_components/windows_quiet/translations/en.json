@@ -21,10 +21,17 @@
     "step": {
       "init": {
         "title": "Windows quiet options",
+        "description": "Set the polling interval and an optional daily schedule: quiet turns on at the start time and off at the end time. An end earlier than the start crosses midnight; the schedule is off by default.",
         "data": {
-          "scan_interval": "Polling interval (seconds)"
+          "scan_interval": "Polling interval (seconds)",
+          "schedule_enabled": "Enable daily schedule",
+          "schedule_start": "Start time (quiet on)",
+          "schedule_end": "End time (quiet off)"
         }
       }
+    },
+    "error": {
+      "invalid_schedule": "Start and end must be different times (24-hour clock)."
     }
   },
   "entity": {
@@ -33,7 +40,7 @@
         "name": "Quiet mode"
       },
       "activity_guard": {
-        "name": "Return reminder"
+        "name": "Reminder when back at the PC"
       }
     },
     "number": {

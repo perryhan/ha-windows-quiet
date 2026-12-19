@@ -1,4 +1,4 @@
-/* Windows Quiet Mode card - bundled with the windows_quiet integration.
+/* Windows Quiet Mode card v5 - bundled with the windows_quiet integration.
  * Shows the quiet switch plus the latest bridge metrics (CPU, memory, volume, fan).
  * Metrics arrive as attributes on the switch entity (coordinator refresh, default 30 s).
  */
@@ -8,7 +8,7 @@ const STRINGS = {
     on: 'Quiet mode is on',
     off: 'Quiet mode is off',
     hint: 'Tap to toggle',
-    onHint: 'Returning only sends a reminder; quiet stays on',
+    onHint: 'When you return to the PC you get a reminder; quiet stays on',
     unavailable: 'Unavailable',
     noEntity: 'No quiet switch found',
     cpu: 'CPU usage',
@@ -26,7 +26,7 @@ const STRINGS = {
     on: '静音已开启',
     off: '静音已关闭',
     hint: '点击切换',
-    onHint: '回座只提醒，不会自动解除静音',
+    onHint: '回到电脑时会提醒你；静音保持开启，不会自动解除',
     unavailable: '实体不可用',
     noEntity: '没有找到静音开关',
     cpu: 'CPU 使用率',

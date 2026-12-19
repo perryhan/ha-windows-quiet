@@ -14,7 +14,7 @@ _LOGGER = logging.getLogger(__name__)
 
 URL_PATH = f"/{DOMAIN}"
 CARD_FILE = "quiet-card.js"
-CARD_VERSION = "4"
+CARD_VERSION = "5"
 _REGISTERED_KEY = f"{DOMAIN}_frontend_registered"
 
 

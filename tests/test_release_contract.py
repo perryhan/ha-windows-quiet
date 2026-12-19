@@ -129,6 +129,12 @@ def _install_stubs():
         SensorEntityDescription=_SensorDescription,
         SensorStateClass=types.SimpleNamespace(MEASUREMENT="measurement"),
     )
+    event = _module("homeassistant.helpers.event")
+    event.async_track_time_change = lambda hass, action, **kwargs: (lambda: None)
+    helpers.event = event
+    selector = _module("homeassistant.helpers.selector")
+    selector.TimeSelector = lambda: "time_selector"
+    helpers.selector = selector
     # Execute the real modules without executing the Home Assistant setup entrypoint.
     package = _module("windows_quiet")
     package.__path__ = [str(PKG)]
@@ -323,6 +329,129 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         coord = QuietCoordinator(object(), object(), bridge, 30)
         with self.assertRaises(UpdateFailed):
             await coord._async_update_data()
+
+
+class _RecordingBridge:
+    endpoint_key = "quiet-host:8765"
+
+    def __init__(self, fail_on=None):
+        self.fail_on = fail_on
+        self.quiet_calls = []
+
+    async def async_set_quiet(self, enable):
+        self.quiet_calls.append(enable)
+        if self.fail_on is enable:
+            raise QuietBridgeError("bridge unavailable")
+
+
+class _RecordingCoordinator:
+    def __init__(self, bridge):
+        self.bridge = bridge
+        self.refreshes = 0
+
+    async def async_request_refresh(self):
+        self.refreshes += 1
+
+
+class ScheduleTests(unittest.IsolatedAsyncioTestCase):
+    """Daily on/off clock, validation, and failure isolation."""
+
+    async def test_clock_parsing_and_cross_midnight_window(self):
+        from datetime import time
+
+        schedule = importlib.import_module("windows_quiet.schedule")
+        self.assertEqual(schedule.parse_clock("23:00"), time(23, 0))
+        self.assertEqual(schedule.parse_clock("08:05:09"), time(8, 5, 9))
+        self.assertEqual(schedule.parse_clock(time(7, 30)), time(7, 30))
+        self.assertEqual(
+            schedule.normalize_schedule("23:00", "08:30"),
+            ("23:00:00", "08:30:00"),
+        )
+        self.assertEqual(
+            schedule.normalize_schedule(time(23, 0, 15), "08:00:00"),
+            ("23:00:15", "08:00:00"),
+        )
+        for bad in ("24:00", "23:60", "7:00", "23:00:60", "23:00:00:00", "abc", "", None, 2300):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                schedule.parse_clock(bad)
+        for start, end in (("23:00", "23:00"), (time(8, 0), "08:00:00"), ("08:00", "8:00")):
+            with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                schedule.normalize_schedule(start, end)
+
+    def _setup_probe(self):
+        setup = types.ModuleType("windows_quiet_schedule_probe")
+        setup.__package__ = "windows_quiet"
+        setup.__file__ = str(PKG / "__init__.py")
+        exec(compile((PKG / "__init__.py").read_text(encoding="utf-8"), setup.__file__, "exec"), setup.__dict__)
+        return setup
+
+    async def test_disabled_invalid_and_enabled_registration(self):
+        registered = []
+        event_module = sys.modules["homeassistant.helpers.event"]
+
+        def record(hass, action, **kwargs):
+            callback = (lambda: None)
+            registered.append((hass, action, kwargs, callback))
+            return callback
+
+        with patch.object(event_module, "async_track_time_change", side_effect=record):
+            setup = self._setup_probe()
+            for options in ({}, {"schedule_enabled": False, "schedule_start": "23:00", "schedule_end": "08:00"}):
+                unloads = []
+                entry = types.SimpleNamespace(options=options, async_on_unload=unloads.append)
+                setup._async_register_schedule(object(), entry, _RecordingCoordinator(_RecordingBridge()))
+                self.assertEqual(registered, [])
+                self.assertEqual(unloads, [])
+            unloads = []
+            entry = types.SimpleNamespace(options={"schedule_enabled": True, "schedule_start": "08:00", "schedule_end": "08:00"}, async_on_unload=unloads.append)
+            setup._async_register_schedule(object(), entry, _RecordingCoordinator(_RecordingBridge()))
+            self.assertEqual(registered, [])
+            self.assertEqual(unloads, [])
+
+            bridge = _RecordingBridge()
+            coordinator = _RecordingCoordinator(bridge)
+            unloads = []
+            hass = object()
+            entry = types.SimpleNamespace(options={"schedule_enabled": True, "schedule_start": "23:00", "schedule_end": "08:30:15"}, async_on_unload=unloads.append)
+            setup._async_register_schedule(hass, entry, coordinator)
+            self.assertEqual([item[2] for item in registered], [
+                {"hour": 23, "minute": 0, "second": 0},
+                {"hour": 8, "minute": 30, "second": 15},
+            ])
+            self.assertEqual([item[0] for item in registered], [hass, hass])
+            self.assertEqual(unloads, [item[3] for item in registered])
+
+            marker = object()
+            await registered[0][1](marker)
+            await registered[1][1](marker)
+            self.assertEqual(bridge.quiet_calls, [True, False])
+            self.assertEqual(coordinator.refreshes, 2)
+
+    async def test_scheduled_bridge_failure_does_not_raise_or_refresh(self):
+        registered = []
+        event_module = sys.modules["homeassistant.helpers.event"]
+
+        def record(hass, action, **kwargs):
+            callback = (lambda: None)
+            registered.append((action, kwargs))
+            return callback
+
+        with patch.object(event_module, "async_track_time_change", side_effect=record):
+            setup = self._setup_probe()
+            for enable, fail_on in ((True, True), (False, False)):
+                bridge = _RecordingBridge(fail_on=fail_on)
+                coordinator = _RecordingCoordinator(bridge)
+                entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
+                registered.clear()
+                setup._async_register_schedule(object(), entry, coordinator)
+                self.assertEqual([item[1] for item in registered], [
+                    {"hour": 23, "minute": 0, "second": 0},
+                    {"hour": 8, "minute": 0, "second": 0},
+                ])
+                callback = registered[0 if enable else 1][0]
+                await callback(None)
+                self.assertEqual(bridge.quiet_calls, [enable])
+                self.assertEqual(coordinator.refreshes, 0)
 
 
 METRICS = {
@@ -633,7 +762,7 @@ class RepositoryContracts(unittest.TestCase):
         manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
         hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["domain"], "windows_quiet")
-        self.assertEqual(manifest["version"], "0.6.0")
+        self.assertEqual(manifest["version"], "0.7.0")
         self.assertEqual(manifest["iot_class"], "local_polling")
         self.assertEqual(hacs["name"], "Windows Quiet Mode")
         en = json.loads((PKG / "translations" / "en.json").read_text(encoding="utf-8"))
