@@ -19,6 +19,7 @@ from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
     GUARD_PATH,
+    IN_USE_REMINDER_PATH,
     MAX_GUARD_IDLE_SECONDS,
     METRICS_PATH,
     MIN_GUARD_IDLE_SECONDS,
@@ -169,6 +170,17 @@ class QuietBridge:
         data = self._parse_guard(await self._async_get(f"{PAIR_PATH}?{query}"))
         if data.get("ok") is not True or data.get("settings_url") != settings_url:
             raise QuietBridgeError(f"bridge did not accept pairing: {data!r}")
+        return data
+
+    async def async_notify_busy(self) -> dict[str, Any]:
+        """Ask the bridge to show the local in-use schedule reminder."""
+        data = self._parse_guard(await self._async_get(IN_USE_REMINDER_PATH))
+        if (
+            data.get("ok") is not True
+            or data.get("accepted") is not True
+            or data.get("reason") != "in_use"
+        ):
+            raise QuietBridgeError(f"bridge did not accept in-use reminder: {data!r}")
         return data
 
 

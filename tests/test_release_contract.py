@@ -330,12 +330,33 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UpdateFailed):
             await coord._async_update_data()
 
+    async def test_busy_reminder_accepts_only_explicit_in_use_acknowledgement(self):
+        payload = {"ok": True, "accepted": True, "reason": "in_use"}
+        bridge, session = bridge_with(FakeResponse(json.dumps(payload)))
+        self.assertEqual(await bridge.async_notify_busy(), payload)
+        self.assertEqual(session.calls[0][0], "http://quiet-host:8765/quiet/remind?reason=in_use")
+        self.assertEqual(session.calls[0][1].total, 10)
+        for bad in (
+            {},
+            {"ok": False, "accepted": True, "reason": "in_use"},
+            {"ok": True, "accepted": False, "reason": "in_use"},
+            {"ok": True, "accepted": 1, "reason": "in_use"},
+            {"ok": True, "accepted": True, "reason": "other"},
+            {"ok": True, "accepted": True},
+        ):
+            bridge, session = bridge_with(FakeResponse(json.dumps(bad)))
+            with self.subTest(bad=bad), self.assertRaisesRegex(QuietBridgeError, "did not accept in-use reminder"):
+                await bridge.async_notify_busy()
+        bridge, _ = bridge_with(FakeResponse("down", status=502))
+        with self.assertRaisesRegex(QuietBridgeError, "HTTP 502"):
+            await bridge.async_notify_busy()
 
 class _RecordingBridge:
     endpoint_key = "quiet-host:8765"
 
-    def __init__(self, fail_on=None, metrics=None, metrics_error=None):
+    def __init__(self, fail_on=None, metrics=None, metrics_error=None, notify_error=None):
         self.fail_on = fail_on
+        self.notify_error = notify_error
         self.metrics = metrics or {
             "activity_guard_alive": True,
             "user_idle_seconds": 120.0,
@@ -344,6 +365,7 @@ class _RecordingBridge:
         self.metrics_error = metrics_error
         self.quiet_calls = []
         self.metrics_calls = 0
+        self.notify_calls = 0
 
     async def async_get_metrics(self):
         self.metrics_calls += 1
@@ -355,6 +377,12 @@ class _RecordingBridge:
         self.quiet_calls.append(enable)
         if self.fail_on is enable:
             raise QuietBridgeError("bridge unavailable")
+
+    async def async_notify_busy(self):
+        self.notify_calls += 1
+        if self.notify_error is not None:
+            raise self.notify_error
+        return {"ok": True, "accepted": True, "reason": "in_use"}
 
 
 class _RecordingCoordinator:
@@ -561,6 +589,77 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(bridge.quiet_calls, [enable])
                 self.assertEqual(coordinator.refreshes, 0)
 
+    async def test_scheduled_busy_start_notifies_once_without_muting_or_refreshing(self):
+        registered = []
+        event_module = sys.modules["homeassistant.helpers.event"]
+        with patch.object(event_module, "async_track_time_change", side_effect=lambda hass, action, **kw: registered.append(action) or (lambda: None)):
+            setup = self._setup_probe()
+            active = {
+                "activity_guard_alive": True,
+                "user_idle_seconds": 30.0,
+                "activity_guard_idle_seconds": 120,
+                "activity_guard_enabled": True,
+            }
+            bridge = _RecordingBridge(metrics=active)
+            coordinator = _RecordingCoordinator(bridge)
+            entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
+            setup._async_register_schedule(object(), entry, coordinator)
+            await registered[0](None)
+            self.assertEqual(bridge.metrics_calls, 1)
+            self.assertEqual(bridge.notify_calls, 1)
+            self.assertEqual(bridge.quiet_calls, [])
+            self.assertEqual(coordinator.refreshes, 0)
+            notice_calls = bridge.notify_calls
+            for metrics, notify_error in (
+                ({**active, "activity_guard_enabled": False}, None),
+                ({**active, "activity_guard_enabled": None}, None),
+                ({**active, "quiet_requested": True}, None),
+                ({**active, "quiet_applied": True}, None),
+                (active, QuietBridgeError("bridge did not accept in-use reminder")),
+            ):
+                registered.clear()
+                bridge = _RecordingBridge(metrics=metrics, notify_error=notify_error)
+                coordinator = _RecordingCoordinator(bridge)
+                setup._async_register_schedule(object(), entry, coordinator)
+                await registered[0](None)
+                self.assertEqual(bridge.metrics_calls, 1)
+                self.assertEqual(bridge.quiet_calls, [])
+                self.assertEqual(coordinator.refreshes, 0)
+                notice_calls += bridge.notify_calls
+            # One successful request and one failed attempt; snoozed/disabled guards never request.
+            self.assertEqual(notice_calls, 2)
+
+    async def test_scheduled_idle_and_unverifiable_activity_do_not_notify(self):
+        registered = []
+        event_module = sys.modules["homeassistant.helpers.event"]
+        with patch.object(event_module, "async_track_time_change", side_effect=lambda hass, action, **kw: registered.append(action) or (lambda: None)):
+            setup = self._setup_probe()
+            base = {"activity_guard_alive": True, "user_idle_seconds": 120.0, "activity_guard_idle_seconds": 120, "activity_guard_enabled": True}
+            cases = (
+                (base, None, [True], 1),
+                ({"activity_guard_alive": False, "user_idle_seconds": 0.0, "activity_guard_idle_seconds": 120, "activity_guard_enabled": True}, None, [], 0),
+                ({"user_idle_seconds": 0.0}, None, [], 0),
+                (base, QuietBridgeError("metrics down"), [], 0),
+            )
+            for metrics, metrics_error, expected_quiet, expected_refreshes in cases:
+                registered.clear()
+                bridge = _RecordingBridge(metrics=metrics, metrics_error=metrics_error)
+                coordinator = _RecordingCoordinator(bridge)
+                entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
+                setup._async_register_schedule(object(), entry, coordinator)
+                await registered[0](None)
+                self.assertEqual(bridge.metrics_calls, 1)
+                self.assertEqual(bridge.quiet_calls, expected_quiet)
+                self.assertEqual(bridge.notify_calls, 0)
+                self.assertEqual(coordinator.refreshes, expected_refreshes)
+
+    def test_activity_classification_is_tri_state(self):
+        schedule = importlib.import_module("windows_quiet.schedule")
+        base = {"activity_guard_alive": True, "user_idle_seconds": 30.0, "activity_guard_idle_seconds": 120}
+        self.assertEqual(schedule.quiet_start_status(base), "active")
+        self.assertEqual(schedule.quiet_start_status({**base, "user_idle_seconds": 120}), "idle")
+        for bad in ({**base, "activity_guard_alive": False}, {**base, "user_idle_seconds": None}, {**base, "activity_guard_idle_seconds": 0}, None):
+            self.assertEqual(schedule.quiet_start_status(bad), "unavailable")
 
 METRICS = {
     "ok": True,
@@ -870,7 +969,7 @@ class RepositoryContracts(unittest.TestCase):
         manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
         hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["domain"], "windows_quiet")
-        self.assertEqual(manifest["version"], "0.7.1")
+        self.assertEqual(manifest["version"], "0.8.0")
         self.assertEqual(manifest["iot_class"], "local_polling")
         self.assertEqual(hacs["name"], "Windows Quiet Mode")
         en = json.loads((PKG / "translations" / "en.json").read_text(encoding="utf-8"))
@@ -888,7 +987,8 @@ class RepositoryContracts(unittest.TestCase):
         match = re.search(r"\$required = @\(([^)]+)\)", text)
         self.assertIsNotNone(match)
         required = re.findall(r"'([^']+)'", match.group(1))
-        self.assertIn("quiet-return-popup.ps1", required)
+        for name in ("quiet-return-popup.ps1", "quiet-busy-popup.ps1", "quiet-popup-guard.ps1"):
+            self.assertIn(name, required)
         self.assertNotIn("quiet-return-toast.ps1", required)
         self.assertNotIn("-WindowStyle Hidden -Wait", text)
         self.assertNotIn("schtasks.exe /Query", text)
@@ -954,7 +1054,7 @@ class OnboardingContracts(unittest.TestCase):
         match = re.search(r"\$runtimeFiles\s*=\s*@\((.*?)\)", installer, re.S)
         self.assertIsNotNone(match)
         names = re.findall(r"'([^']+)'", match.group(1))
-        expected = {"audio-control.ps1", "ha-bridge.ps1", "ha-bridge.vbs", "lan-proxy.py", "metrics.ps1", "quiet-activity-guard.ps1", "quiet-activity-guard.vbs", "quiet-return-popup.ps1", "quiet-watchdog.ps1", "quiet-watchdog.vbs", "install.ps1"}
+        expected = {"audio-control.ps1", "ha-bridge.ps1", "ha-bridge.vbs", "lan-proxy.py", "metrics.ps1", "quiet-activity-guard.ps1", "quiet-activity-guard.vbs", "quiet-return-popup.ps1", "quiet-busy-popup.ps1", "quiet-popup-guard.ps1", "quiet-watchdog.ps1", "quiet-watchdog.vbs", "install.ps1"}
         self.assertEqual(set(names), expected)
         self.assertEqual(len(names), len(expected))
         for name in names:
@@ -981,7 +1081,7 @@ class OnboardingContracts(unittest.TestCase):
             with zipfile.ZipFile(first) as archive:
                 self.assertIsNone(archive.testzip())
                 names = archive.namelist()
-                self.assertEqual(len(names), 14)
+                self.assertEqual(len(names), 16)
                 self.assertIn("Install-WindowsQuiet.cmd", names)
                 self.assertIn("Install-WindowsQuiet.ps1", names)
                 self.assertIn("README.txt", names)
@@ -1007,6 +1107,23 @@ class OnboardingContracts(unittest.TestCase):
         self.assertIn("source = 'home_assistant'", bridge)
         self.assertIn("http", bridge)
 
+    def test_reminders_guard_fullscreen_and_busy_popup_offers_manual_quiet(self):
+        guard = (REPO / "bridge" / "quiet-popup-guard.ps1").read_text(encoding="ascii")
+        for token in ("DwmGetWindowAttribute", "SHQueryUserNotificationState", "MonitorFromWindow", "fullscreen-rect:", "fullscreen-quns:", "function Test-QuietWindowSuppressed"):
+            self.assertIn(token, guard)
+        self.assertIn("Suppress = $true", guard)
+        for name in ("quiet-return-popup.ps1", "quiet-busy-popup.ps1"):
+            popup = (REPO / "bridge" / name).read_text(encoding="utf-8-sig")
+            for token in ("quiet-popup-guard.ps1", "Initialize-QuietWindowGuard", "Test-QuietWindowSuppressed", "popup-hidden-midshow", "Interval = 250"):
+                self.assertIn(token, popup, name)
+            self.assertNotIn("SetForegroundWindow", popup, name)
+            self.assertNotIn("SendKeys", popup, name)
+        busy = (REPO / "bridge" / "quiet-busy-popup.ps1").read_text(encoding="utf-8-sig")
+        for token in ("Local\\WindowsQuietReturnPopup", "ShowWithoutActivation", "0x00000080 | 0x08000000", "正在使用，已延迟静音", "暂不静音", "立即静音", "/quiet/on", "QUIET ON", "action=quiet-on"):
+            self.assertIn(token, busy)
+        bridge = (REPO / "bridge" / "ha-bridge.ps1").read_text(encoding="utf-8-sig")
+        for token in ("function Invoke-InUseReminder", "'/quiet/remind'", "quiet-busy-popup.ps1", "accepted = $true", "reason = 'in_use'"):
+            self.assertIn(token, bridge)
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,7 @@ TURN_ON_PATH: Final = "/quiet/on"
 TURN_OFF_PATH: Final = "/quiet/off"
 GUARD_PATH: Final = "/quiet/guard"
 PAIR_PATH: Final = "/quiet/pair"
+IN_USE_REMINDER_PATH: Final = "/quiet/remind?reason=in_use"
 
 DEFAULT_GUARD_IDLE_SECONDS: Final = 120
 MIN_GUARD_IDLE_SECONDS: Final = 15

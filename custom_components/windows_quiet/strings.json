@@ -21,7 +21,7 @@
     "step": {
       "init": {
         "title": "Windows quiet options",
-        "description": "Set the polling interval and an optional daily schedule: at start time quiet turns on only when the computer has been idle for the Away threshold; if you are still using it, that start is skipped. Quiet always turns off at end time. An end earlier than the start crosses midnight; the schedule is off by default.",
+        "description": "Set the polling interval and an optional daily schedule: at start time quiet turns on only when the computer has been idle for the Away threshold; if you are still using it, that start is skipped and, when reminders are enabled, a small reminder offers Quiet now (never shown over fullscreen games). A skipped start is not applied later. Quiet always turns off at end time. An end earlier than the start crosses midnight; the schedule is off by default.",
         "data": {
           "scan_interval": "Polling interval (seconds)",
           "schedule_enabled": "Enable daily schedule",
@@ -40,7 +40,7 @@
         "name": "Quiet mode"
       },
       "activity_guard": {
-        "name": "Reminder when back at the PC"
+        "name": "Quiet reminders (in use / back at PC)"
       }
     },
     "number": {

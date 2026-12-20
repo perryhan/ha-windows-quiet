@@ -42,7 +42,7 @@ if ($Uninstall) {
   return
 }
 
-$required = @('lan-proxy.py', 'ha-bridge.vbs', 'ha-bridge.ps1', 'audio-control.ps1', 'metrics.ps1', 'quiet-activity-guard.vbs', 'quiet-activity-guard.ps1', 'quiet-return-popup.ps1', 'quiet-watchdog.vbs', 'quiet-watchdog.ps1')
+$required = @('lan-proxy.py', 'ha-bridge.vbs', 'ha-bridge.ps1', 'audio-control.ps1', 'metrics.ps1', 'quiet-activity-guard.vbs', 'quiet-activity-guard.ps1', 'quiet-return-popup.ps1', 'quiet-busy-popup.ps1', 'quiet-popup-guard.ps1', 'quiet-watchdog.vbs', 'quiet-watchdog.ps1')
 foreach ($name in $required) {
   $path = Join-Path $here $name
   if (-not (Test-Path -LiteralPath $path)) { throw "missing file: $path" }

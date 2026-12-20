@@ -31,18 +31,25 @@ def normalize_schedule(start: Any, end: Any) -> tuple[str, str]:
     return start_time.strftime("%H:%M:%S"), end_time.strftime("%H:%M:%S")
 
 
-def quiet_start_allowed(metrics: Any) -> bool:
-    """Return True only when fresh, valid activity data proves the PC is idle."""
+def quiet_start_status(metrics: Any) -> str:
+    """Classify scheduled-start activity as idle, active, or unavailable."""
     if not isinstance(metrics, dict):
-        return False
+        return "unavailable"
     if metrics.get("activity_guard_alive") is not True:
-        return False
+        return "unavailable"
     idle = metrics.get("user_idle_seconds")
     threshold = metrics.get("activity_guard_idle_seconds")
     if isinstance(idle, bool) or isinstance(threshold, bool):
-        return False
+        return "unavailable"
     if not isinstance(idle, (int, float)) or not isinstance(threshold, (int, float)):
-        return False
+        return "unavailable"
     if not (math.isfinite(idle) and math.isfinite(threshold)):
-        return False
-    return idle >= 0 and threshold > 0 and idle >= threshold
+        return "unavailable"
+    if idle < 0 or threshold <= 0:
+        return "unavailable"
+    return "idle" if idle >= threshold else "active"
+
+
+def quiet_start_allowed(metrics: Any) -> bool:
+    """Return True only when fresh, valid activity data proves the PC is idle."""
+    return quiet_start_status(metrics) == "idle"

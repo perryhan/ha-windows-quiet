@@ -27,7 +27,7 @@ from .const import (
 )
 from .coordinator import QuietBridge, QuietBridgeError, QuietCoordinator
 from .frontend import async_register_frontend
-from .schedule import normalize_schedule, parse_clock, quiet_start_allowed
+from .schedule import normalize_schedule, parse_clock, quiet_start_status
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,15 +86,36 @@ def _async_register_schedule(
                     err,
                 )
                 return
-            if not quiet_start_allowed(metrics):
+            activity = quiet_start_status(metrics)
+            if activity != "idle":
                 _LOGGER.info(
-                    "Scheduled quiet on skipped for %s: computer in use or activity unavailable "
+                    "Scheduled quiet on skipped for %s: activity=%s "
                     "(guard_alive=%r, idle=%r, threshold=%r)",
                     coordinator.bridge.endpoint_key,
+                    activity,
                     metrics.get("activity_guard_alive"),
                     metrics.get("user_idle_seconds"),
                     metrics.get("activity_guard_idle_seconds"),
                 )
+                already_active = (
+                    metrics.get("quiet_requested") is True
+                    or metrics.get("quiet_applied") is True
+                )
+                if (
+                    activity == "active"
+                    and not already_active
+                    and metrics.get("activity_guard_enabled") is True
+                ):
+                    try:
+                        await coordinator.bridge.async_notify_busy()
+                    except QuietBridgeError as err:
+                        # Optional desktop reminder; never turn a skipped start
+                        # into a quiet command or a failed scheduled callback.
+                        _LOGGER.warning(
+                            "In-use reminder not shown for %s: %s",
+                            coordinator.bridge.endpoint_key,
+                            err,
+                        )
                 return
         try:
             await coordinator.bridge.async_set_quiet(enable)

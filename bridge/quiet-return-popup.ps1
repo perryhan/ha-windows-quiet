@@ -24,6 +24,18 @@ $owned = $false
 try { $owned = $mutex.WaitOne(0) } catch {}
 if (-not $owned) { $mutex.Dispose(); exit 0 }
 try {
+  try {
+    . (Join-Path $here 'quiet-popup-guard.ps1')
+    Initialize-QuietWindowGuard
+  } catch {
+    Write-PopupLog ('popup-suppressed reason=guard-init-error ' + $_.Exception.Message)
+    exit 0
+  }
+  $guardCheck = Test-QuietWindowSuppressed
+  if ($guardCheck.Suppress) {
+    Write-PopupLog ('popup-suppressed reason=fullscreen-or-game state=' + $guardCheck.State)
+    exit 0
+  }
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -AssemblyName System.Drawing
   [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -119,6 +131,21 @@ public sealed class QuietToastForm : Form {
   $form.Controls.Add($btnLater)
   $form.Controls.Add($btnOff)
   $form.Controls.Add($btnOpen)
+  $screenTimer = New-Object System.Windows.Forms.Timer
+  $screenTimer.Interval = 250
+  $script:popupClosingByGuard = $false
+  $screenTimer.Add_Tick({
+    $probe = Test-QuietWindowSuppressed
+    if ($probe.Suppress -and -not $script:popupClosingByGuard) {
+      $script:popupClosingByGuard = $true
+      $script:popupResult = 'suppressed-fullscreen'
+      Write-PopupLog ('popup-hidden-midshow state=' + $probe.State)
+      $screenTimer.Stop()
+      $form.Close()
+    }
+  })
+  $screenTimer.Start()
+  $form.Add_FormClosed({ try { $screenTimer.Stop() } catch {} })
   if ([string]::IsNullOrWhiteSpace($SettingsUrl)) {
     $btnOpen.Enabled = $false
     $btnOpen.BackColor = [System.Drawing.Color]::FromArgb(176, 190, 184)

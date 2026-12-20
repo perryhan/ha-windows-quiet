@@ -320,6 +320,23 @@ function Invoke-PairPopup([string]$q) {
     return (@{ ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
   }
 }
+function Invoke-InUseReminder {
+  try {
+    $popup = Join-Path $PSScriptRoot 'quiet-busy-popup.ps1'
+    if (-not (Test-Path -LiteralPath $popup -PathType Leaf)) { throw 'quiet-busy-popup.ps1 is missing.' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'powershell.exe'
+    $psi.Arguments = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $popup + '" -BridgePort ' + $Port
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -eq $proc) { throw 'Could not start the in-use reminder popup.' }
+    [void]$proc.Dispose()
+    return (@{ ok = $true; accepted = $true; reason = 'in_use' } | ConvertTo-Json -Compress)
+  } catch {
+    return (@{ ok = $false; accepted = $false; reason = 'in_use'; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
+  }
+}
 function Get-RuntimeMetricsJson {
   $m = Get-MetricsObject
   $cfg = Get-GuardConfig
@@ -407,6 +424,7 @@ try {
           '/quiet/off' { $body = Invoke-QuietOff }
           '/quiet/guard' { $body = Invoke-GuardConfig $q; $contentType = 'application/json; charset=utf-8' }
           '/quiet/pair' { $body = Invoke-PairPopup $q; $contentType = 'application/json; charset=utf-8' }
+          '/quiet/remind' { $body = Invoke-InUseReminder; $contentType = 'application/json; charset=utf-8' }
           '/quiet/_apply' { $body = Invoke-ApplyQuiet }
           '/quiet/_suspend' { $body = Invoke-SuspendQuiet }
           '/quiet/metrics' {
@@ -426,7 +444,7 @@ try {
               $body = Invoke-Restore $f
             }
           }
-          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore|metrics|guard|pair.' }
+          default { $code = 404; $body = 'Not found. Use /quiet/status|on|off|restore|metrics|guard|pair|remind.' }
         }
       }
       Send-Response $stream $code $body $contentType

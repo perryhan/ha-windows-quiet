@@ -18,12 +18,13 @@ param(
   [ValidateRange(1,65535)][int]$Port = 8765
 )
 $ErrorActionPreference = 'Stop'
-$version = '0.7.1'
+$version = '0.8.0'
 $sourceBridge = Join-Path $PSScriptRoot 'bridge'
 $runtimeFiles = @(
   'audio-control.ps1', 'ha-bridge.ps1', 'ha-bridge.vbs', 'lan-proxy.py',
   'metrics.ps1', 'quiet-activity-guard.ps1', 'quiet-activity-guard.vbs',
-  'quiet-return-popup.ps1', 'quiet-watchdog.ps1', 'quiet-watchdog.vbs',
+  'quiet-return-popup.ps1', 'quiet-busy-popup.ps1', 'quiet-popup-guard.ps1',
+  'quiet-watchdog.ps1', 'quiet-watchdog.vbs',
   'install.ps1'
 )
 $taskWatchdog = 'WindowsQuietWatchdog'
@@ -128,7 +129,7 @@ function Stop-TargetRuntime([string]$Dir) {
   $oldProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
     $_.ProcessId -ne $PID -and $_.CommandLine -and $_.Name -match '^(powershell|pwsh|pythonw?|python[0-9.]+|wscript)\.exe' -and
     $_.CommandLine.ToLowerInvariant().Contains($needle) -and
-    $_.CommandLine -match '(ha-bridge|quiet-activity-guard|quiet-watchdog|quiet-return-popup)\.ps1|lan-proxy\.py|quiet-(watchdog|activity-guard)\.vbs'
+    $_.CommandLine -match '(ha-bridge|quiet-activity-guard|quiet-watchdog|quiet-return-popup|quiet-busy-popup|quiet-popup-guard)\.ps1|lan-proxy\.py|quiet-(watchdog|activity-guard)\.vbs'
   })
   foreach ($proc in $oldProcs) {
     Write-Host ("Stopping previous runtime process PID " + $proc.ProcessId)
