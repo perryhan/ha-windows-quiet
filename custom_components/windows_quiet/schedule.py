@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import time
+import math
 import re
 from typing import Any
 
@@ -28,3 +29,20 @@ def normalize_schedule(start: Any, end: Any) -> tuple[str, str]:
     if start_time == end_time:
         raise ValueError("schedule start and end must be different")
     return start_time.strftime("%H:%M:%S"), end_time.strftime("%H:%M:%S")
+
+
+def quiet_start_allowed(metrics: Any) -> bool:
+    """Return True only when fresh, valid activity data proves the PC is idle."""
+    if not isinstance(metrics, dict):
+        return False
+    if metrics.get("activity_guard_alive") is not True:
+        return False
+    idle = metrics.get("user_idle_seconds")
+    threshold = metrics.get("activity_guard_idle_seconds")
+    if isinstance(idle, bool) or isinstance(threshold, bool):
+        return False
+    if not isinstance(idle, (int, float)) or not isinstance(threshold, (int, float)):
+        return False
+    if not (math.isfinite(idle) and math.isfinite(threshold)):
+        return False
+    return idle >= 0 and threshold > 0 and idle >= threshold

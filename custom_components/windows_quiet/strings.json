@@ -21,11 +21,11 @@
     "step": {
       "init": {
         "title": "Windows quiet options",
-        "description": "Set the polling interval and an optional daily schedule: quiet turns on at the start time and off at the end time. An end earlier than the start crosses midnight; the schedule is off by default.",
+        "description": "Set the polling interval and an optional daily schedule: at start time quiet turns on only when the computer has been idle for the Away threshold; if you are still using it, that start is skipped. Quiet always turns off at end time. An end earlier than the start crosses midnight; the schedule is off by default.",
         "data": {
           "scan_interval": "Polling interval (seconds)",
           "schedule_enabled": "Enable daily schedule",
-          "schedule_start": "Start time (quiet on)",
+          "schedule_start": "Start time (quiet on when idle)",
           "schedule_end": "End time (quiet off)"
         }
       }

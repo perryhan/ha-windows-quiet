@@ -27,7 +27,7 @@ from .const import (
 )
 from .coordinator import QuietBridge, QuietBridgeError, QuietCoordinator
 from .frontend import async_register_frontend
-from .schedule import normalize_schedule, parse_clock
+from .schedule import normalize_schedule, parse_clock, quiet_start_allowed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +76,26 @@ def _async_register_schedule(
         return
 
     async def _async_apply_scheduled(_now=None, *, enable: bool) -> None:
+        if enable:
+            try:
+                metrics = await coordinator.bridge.async_get_metrics()
+            except QuietBridgeError as err:
+                _LOGGER.warning(
+                    "Scheduled quiet on skipped for %s: cannot verify activity: %s",
+                    coordinator.bridge.endpoint_key,
+                    err,
+                )
+                return
+            if not quiet_start_allowed(metrics):
+                _LOGGER.info(
+                    "Scheduled quiet on skipped for %s: computer in use or activity unavailable "
+                    "(guard_alive=%r, idle=%r, threshold=%r)",
+                    coordinator.bridge.endpoint_key,
+                    metrics.get("activity_guard_alive"),
+                    metrics.get("user_idle_seconds"),
+                    metrics.get("activity_guard_idle_seconds"),
+                )
+                return
         try:
             await coordinator.bridge.async_set_quiet(enable)
         except QuietBridgeError as err:
