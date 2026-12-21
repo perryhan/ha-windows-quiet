@@ -8,6 +8,15 @@ $logFile = Join-Path $here 'quiet-return-popup.log'
 function Write-PopupLog([string]$m) {
   try { Add-Content -LiteralPath $logFile -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) -Encoding ASCII } catch {}
 }
+function Test-QuietReminderActive {
+  # Keep the reminder only while deep quiet is actually wanted, applied, and not suspended.
+  try {
+    $stateFile = Join-Path $here 'quiet-mode.json'
+    if (-not (Test-Path -LiteralPath $stateFile)) { return $false }
+    $state = [System.IO.File]::ReadAllText($stateFile, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    return ($null -ne $state -and [bool]$state.wanted -and [bool]$state.applied -and -not [bool]$state.suspended)
+  } catch { return $false }
+}
 # Manual quiet-popup.json is the fallback. HA pairing in quiet-pair.json takes
 # precedence so the integration can keep the settings link up to date.
 foreach ($cfgName in @('quiet-popup.json', 'quiet-pair.json')) {
@@ -34,6 +43,10 @@ try {
   $guardCheck = Test-QuietWindowSuppressed
   if ($guardCheck.Suppress) {
     Write-PopupLog ('popup-suppressed reason=fullscreen-or-game state=' + $guardCheck.State)
+    exit 0
+  }
+  if (-not (Test-QuietReminderActive)) {
+    Write-PopupLog 'popup-suppressed reason=quiet-inactive'
     exit 0
   }
   Add-Type -AssemblyName System.Windows.Forms
@@ -135,11 +148,20 @@ public sealed class QuietToastForm : Form {
   $screenTimer.Interval = 250
   $script:popupClosingByGuard = $false
   $screenTimer.Add_Tick({
+    if ($script:popupClosingByGuard) { return }
     $probe = Test-QuietWindowSuppressed
-    if ($probe.Suppress -and -not $script:popupClosingByGuard) {
+    if ($probe.Suppress) {
       $script:popupClosingByGuard = $true
       $script:popupResult = 'suppressed-fullscreen'
       Write-PopupLog ('popup-hidden-midshow state=' + $probe.State)
+      $screenTimer.Stop()
+      $form.Close()
+      return
+    }
+    if (-not (Test-QuietReminderActive)) {
+      $script:popupClosingByGuard = $true
+      $script:popupResult = 'quiet-inactive'
+      Write-PopupLog 'popup-auto-closed reason=quiet-inactive'
       $screenTimer.Stop()
       $form.Close()
     }

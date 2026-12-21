@@ -1,12 +1,12 @@
 # Windows Quiet Mode for Home Assistant
 
-把 Windows 主机的「静音档」接进 Home Assistant。夜间需要安静时可一键开启，也可以在集成里设置每日定时：到开始时间先看电脑是不是真的空闲；如果仍在用电脑，就跳过自动静音，并在开启提醒时于右下角显示一条可点「立即静音」的小提醒（全屏游戏时不打扰），不会稍后自动补开；到结束时间关闭。开启后收紧 CPU 性能与能耗，并把系统音量静音。静音期间如果你离开电脑后又回来，屏幕右下角只弹一次小窗提醒你「回到电脑前了」；这个提醒不会解除静音、也不会调回音量，静音会一直保持到你关闭开关或定时结束。
+把 Windows 主机的「静音档」接进 Home Assistant。夜间需要安静时可一键开启，也可以在集成里设置每日定时：到开始时间先看电脑是不是真的空闲；如果仍在用电脑，就跳过自动静音，并在开启提醒时于右下角显示一条可点「立即静音」的小提醒（全屏游戏时不打扰），不会稍后自动补开；到结束时间关闭。开启后收紧 CPU 性能与能耗，并把系统音量静音。静音期间如果你离开电脑后又回来，屏幕右下角只弹一次小窗提醒你「回到电脑前了」；这个提醒不会解除静音、也不会调回音量，静音会一直保持到你关闭开关或定时结束。如果静音已经关闭或定时已结束，浮窗会在约 0.25 秒内自动收起，不再显示「仍在生效」。
 
 - 自定义集成（config flow，无 YAML），原生 UI 即可添加
 - **内置每日定时（空闲才自动开，使用中可一键静音）**：在集成的「配置」里勾选启用并填写开始/结束时间，例如每晚 23:00 尝试开启静音、08:00 关闭。到开始时间仅当键鼠空闲达到「离开判定时间」才开启；仍在用电脑或无法确认空闲则跳过本次，不事后突然补开。仍在使用且开启提醒时，右下角显示非阻断小窗「正在使用，已延迟静音」，可点「立即静音」马上开启，或点「暂不静音」忽略；全屏游戏或全屏应用在前台时绝不弹出。结束时间总是关闭。支持跨午夜；默认关闭，不影响已有安装
 - 自带 Lovelace 卡片（`windows-quiet-card`），无需 HACS 前端资源；显示静音状态以及 CPU 使用率、内存、音量、风扇转速
 - Windows 侧一键安装包：双击安装桥、自愈任务和 Python 依赖；HA 集成添加成功后自动把本机设置深链关联到提醒浮窗
-- **回到电脑时的提醒**（之前叫「回座提醒」）：用键鼠空闲时间判断你是否离开后又回来；回来时在屏幕右下角弹一次普通小窗提醒你，**只是提醒，不会自动解除静音或恢复音量**。提醒可以在 HA 单独关闭，离开多久算离开也可调，同一阈值也用于判断定时开始能否自动开启。回到电脑提醒与到点仍在使用提醒在显示前和显示中都会检查前台，全屏游戏或全屏应用时绝不弹出，显示中进入全屏也会自动隐藏
+- **回到电脑时的提醒**（之前叫「回座提醒」）：用键鼠空闲时间判断你是否离开后又回来；回来时在屏幕右下角弹一次普通小窗提醒你，**只是提醒，不会自动解除静音或恢复音量**。提醒可以在 HA 单独关闭，离开多久算离开也可调，同一阈值也用于判断定时开始能否自动开启。回到电脑提醒只在深静音实际生效时显示，定时结束或手动关闭静音后会自动收起；回到电脑提醒与到点仍在使用提醒在显示前和显示中都会检查前台，全屏游戏或全屏应用时绝不弹出，显示中进入全屏也会自动隐藏
 - 软件降噪只调 Windows 电源策略和系统音量，不杀进程、不改 BIOS / 风扇曲线
 
 > 命名：集成域名 `windows_quiet`，实体形如 `switch.windows_quiet_<host>_quiet_mode`；`<host>` 是添加集成时填写的主机标识。
@@ -47,7 +47,7 @@ quiet-watchdog.ps1（每分钟计划任务）→ 检查并拉起 proxy / bridge 
 
 ### 第 1 次点按：在 Windows 上运行一键安装包
 
-1. 从 [GitHub Releases](https://github.com/perryhan/ha-windows-quiet/releases/latest) 下载 `windows-quiet-bridge-v0.8.0.zip`，解压到任意临时目录。
+1. 从 [GitHub Releases](https://github.com/perryhan/ha-windows-quiet/releases/latest) 下载 `windows-quiet-bridge-v0.8.1.zip`，解压到任意临时目录。
 2. 双击解压目录里的 **`Install-WindowsQuiet.cmd`**。不需要管理员权限；进度窗口会显示每一步，结束后按任意键关闭。
 3. 安装器会：
    - 找已有的 64 位 Python 3；找不到时自动用 `winget` 以当前用户安装 Python 3.12，没有 winget 时从 python.org 下载官方安装器静默安装；
@@ -77,7 +77,7 @@ HACS → Windows Quiet Mode → 安装并重启 HA（如需）
 ### HACS / 手动安装
 
 - **HACS**：项目已申请进入 HACS 默认商店；收录后直接在 HACS → Integrations 搜索 **Windows Quiet Mode** 安装。收录前可用 HACS → 集成 → 右上角菜单 → 自定义仓库，填入 `https://github.com/perryhan/ha-windows-quiet`，类型选 **Integration**，再搜索安装并重启 HA。
-- **手动**：把 `custom_components/windows_quiet` 复制到 HA 配置目录的 `custom_components/` 下并重启。需要 **0.8.0** 才带每日定时、到点仍在使用的可点「立即静音」提醒以及全屏游戏免打扰；自动配对从 0.6.0 起支持，只升级 HA 侧仍兼容旧桥，只是旧桥没有自动配对时，浮窗按钮需沿用下面的人工后备配置。
+- **手动**：把 `custom_components/windows_quiet` 复制到 HA 配置目录的 `custom_components/` 下并重启。需要 **0.8.1** 才带每日定时、到点仍在使用的可点「立即静音」提醒、全屏游戏免打扰，以及停用静音后自动收起回座浮窗；自动配对从 0.6.0 起支持，只升级 HA 侧仍兼容旧桥，只是旧桥没有自动配对时，浮窗按钮需沿用下面的人工后备配置。
 
 ### 可选的后备：手工指定浮窗设置页
 
@@ -95,7 +95,7 @@ schtasks /Query /TN WindowsQuietWatchdog
 
 > 手动控制（不需要 HA 时）：在 Windows 本机访问 `http://127.0.0.1:8765/quiet/on`、`/quiet/off`、`/quiet/status`。不要从本机的 LAN 地址访问，因为本机 LAN IP 不在白名单；127.0.0.1 永远允许。也可运行 `ha-bridge-control.ps1 start|stop|status` 管理桥进程。
 
-## 4. 实体与卡片（0.8.0）
+## 4. 实体与卡片（0.8.1）
 
 | 实体 | 说明 |
 |---|---|
@@ -122,18 +122,18 @@ entity: switch.windows_quiet_<host>_quiet_mode
 
 ### 两种静音提醒：仍在用时可选立即静音，离开回来时告知仍静音（0.5.0 起，0.8.0 增强）
 
-**先看一个例子**：23:00 前你已经离开电脑，超过「离开判定时间」（默认 120 秒）没有动键盘鼠标 → 23:00 到点自动开启静音 → 你回来摸了一下鼠标 → 右下角弹出一张小窗「回到电脑前了」。它只是告诉你：你回来了，但电脑仍保持静音；如果你要继续玩游戏或看视频，请自己点小窗上的「关闭静音」，或者不用管它、到 08:00 定时结束会自动关闭。如果你 23:00 时还在用电脑，这次不会自动开启静音，而是按下面的「到点仍在使用提醒」处理。
+**先看一个例子**：23:00 前你已经离开电脑，超过「离开判定时间」（默认 120 秒）没有动键盘鼠标 → 23:00 到点自动开启静音 → 你回来摸了一下鼠标 → 右下角弹出一张小窗「回到电脑前了」。它只是告诉你：你回来了，但电脑仍保持静音；如果你要继续玩游戏或看视频，请自己点小窗上的「关闭静音」，或者不用管它、到 08:00 定时结束时会关闭静音并让浮窗自动收起。反过来，若静音在你回来前就已定时结束或被关闭，不会弹出这个提醒。如果你 23:00 时还在用电脑，这次不会自动开启静音，而是按下面的「到点仍在使用提醒」处理。
 
 - **状态判定**：距最后一次键盘/鼠标输入达到「离开判定时间」视为离开，此时 `activity_guard_active=false`；再次输入使空闲时间低于该值即为回到电脑前，`activity_guard_active=true`。判定只看空闲时间，不采集键鼠内容。
 - **开启静音**：手动点开关（或直接请求桥 `/quiet/on`）无论当时是否活跃、是否打开提醒，都立即实际应用 CPU 上限 65%、1800 MHz 等深静音设置并静音。内置定时的自动开启则要求到点时电脑已空闲达到离开判定时间；不满足只跳过当次。开启生效后 `quiet_requested=true`、`quiet_applied=true`、`activity_suspended=false`。
-- **回到电脑前**：静音、限频和系统静音状态全部保持不变。活动守卫只在 `activity_guard_active` 从 `false` 变为 `true` 且静音生效、提醒开关打开时，在屏幕右下角弹一次普通浮窗；浮窗不依赖手机在线或 HA 自动化。全屏游戏或全屏应用在前台时不显示，已显示时进入全屏会自动隐藏。
+- **回到电脑前**：静音、限频和系统静音状态全部保持不变。活动守卫只在 `activity_guard_active` 从 `false` 变为 `true` 且静音生效、提醒开关打开时，在屏幕右下角弹一次普通浮窗；浮窗不依赖手机在线或 HA 自动化。全屏游戏或全屏应用在前台时不显示，已显示时进入全屏会自动隐藏。显示期间每 250 毫秒同时复查静音状态：只有 `quiet-mode.json` 中 `wanted`、`applied` 为真且 `suspended` 为假才保留；定时结束、手动关闭静音或状态变为不可确认时，浮窗自动关闭并记录 `popup-auto-closed reason=quiet-inactive`，不会停留在屏幕上说「静音仍在生效」。
 - **关闭静音开关**：立即取消静音请求，从本次备份恢复电源与音量（`OFF`）。
 - **提醒开关 / 离开判定时间**：提醒开关决定两种提醒（到点仍在使用、离开后回来）是否弹出；仅关闭或打开提醒本身不会开启/解除静音，也不解除定时的空闲检查（观测进程仍写心跳）。离开判定时间同时影响回座弹窗和定时自动开启的空闲门槛。HA 中可直接改数值实体，或调用桥的 `GET /quiet/guard?enabled=true|false&idle_seconds=N`。
 - **兼容字段**：`activity_suspended` 与 `suspended_reason` 仍保留在接口中，0.5.0 下分别为 `false` 和空字符串；旧接口 `/quiet/_suspend` 为空操作。
 
 #### 提醒如何送达
 
-当你回来时，由 Windows 本机在右下角弹出非阻断浮窗显示「回到电脑前了」，说明静音模式仍在生效、不会自动解除。浮窗沿用简洁卡片样式，是普通 WinForms 窗口，**不是 Windows 系统通知，也不是模态对话框**：显示时不抢焦点、不出现在任务栏或 Alt+Tab，不锁定主界面，可以继续操作其它窗口，只在点击自身按钮时接收鼠标操作；普通情况需用户点击按钮或关闭才消失，若期间进入全屏则自动隐藏（见下面的防打扰规则）。三个按钮：稍后处理只关浮窗（静音继续）；关闭静音调用本机桥 `/quiet/off`（手动结束静音）；打开静音设置用默认浏览器打开 Home Assistant 的静音模式实体设置页：0.6.0 起由 HA 添加集成后自动配对，地址优先读 `quiet-pair.json`，手写 `quiet-popup.json` 仅作后备；两者都没有时按钮禁用。无需创建 HA 自动化，也不依赖手机推送是否在线；`quiet-activity-guard.log` 的 `return-popup-launched` 与 `quiet-return-popup.log` 的 `popup-shown` 是已显示的证据。
+当你回来时，由 Windows 本机在右下角弹出非阻断浮窗显示「回到电脑前了」，说明静音模式仍在生效、不会自动解除。浮窗沿用简洁卡片样式，是普通 WinForms 窗口，**不是 Windows 系统通知，也不是模态对话框**：显示时不抢焦点、不出现在任务栏或 Alt+Tab，不锁定主界面，可以继续操作其它窗口，只在点击自身按钮时接收鼠标操作；普通情况需用户点击按钮或关闭才消失；若期间进入全屏则自动隐藏（见下面的防打扰规则），若静音已关闭或定时结束也会自动收起，不继续显示。显示前若静音已不生效则直接跳过并记录 `popup-suppressed reason=quiet-inactive`。三个按钮：稍后处理只关浮窗（静音继续）；关闭静音调用本机桥 `/quiet/off`（手动结束静音）；打开静音设置用默认浏览器打开 Home Assistant 的静音模式实体设置页：0.6.0 起由 HA 添加集成后自动配对，地址优先读 `quiet-pair.json`，手写 `quiet-popup.json` 仅作后备；两者都没有时按钮禁用。无需创建 HA 自动化，也不依赖手机推送是否在线；`quiet-activity-guard.log` 的 `return-popup-launched` 与 `quiet-return-popup.log` 的 `popup-shown` 是已显示的证据。
 
 提醒只在「离开 → 回来」的上升沿弹一次；静音开着但一直没有离开再回来时不会打扰。若还想同步推送到手机，可自行在 HA 中用 `activity_guard_active` 由 `false` 变 `true` 做自动化，并确认手机 Companion App 已连接推送。
 
@@ -146,7 +146,7 @@ entity: switch.windows_quiet_<host>_quiet_mode
 - **按钮行为**：小窗是普通 WinForms 浮窗，位置、非激活、不占任务栏的做法与回座浮窗相同。它的按钮是「暂不静音」（只关闭提醒）和「立即静音」（发 `/quiet/on`，相当于你手动开启；会走正常的开启备份与深静音流程，并降低音量）。只有桥回复 2xx 且包含 `QUIET ON` 才显示成功并关闭；失败会在小窗内显示原因并保留按钮，不会假装成功。提醒本身不会自动发送 `/quiet/on`；点击是明确的人工操作。
 - **接口确认**：HA 到点通知桥时调用 `GET /quiet/remind?reason=in_use`，桥实际启动提醒进程后回复 `{"ok":true,"accepted":true,"reason":"in_use"}`；HA 必须收到这个明确确认。若桥未能启动提醒，只记录 `In-use reminder not shown`，本次仍保持跳过静音，不会抛出异常、改开关或自动补开。
 - **防打扰（两种浮窗共用）**：`quiet-popup-guard.ps1` 在显示前检查前台；浮窗显示期间每 250 毫秒复查，若游戏或全屏应用回到前台，约 0.25 秒内自动隐藏并写日志。判定覆盖整个显示器的可见前台窗口，以及 Windows 报告的忙碌/演示/全屏/游戏类状态；全屏游戏或全屏视频时不弹出，也不抢键盘焦点。检测器异常时按保守策略直接不显示。两个浮窗共享同一个单实例互斥量，同一时间只保留一个，后请求的那个只记 `another-popup` 跳过，不叠加遮挡。
-- **日志**：桥目录 `quiet-schedule-popup.log` 记录使用中提醒的 `popup-shown`、`action=dismiss`、`action=quiet-on`、`popup-hidden-midshow`、`popup-suppressed reason=fullscreen-or-game`、`popup-suppressed reason=guard-init-error`（检测器加载失败）、`another-popup` 或 `error=quiet-on`。`quiet-return-popup.log` 继续记录回座浮窗，二者都会记录 `popup-closed result=...`。
+- **日志**：桥目录 `quiet-schedule-popup.log` 记录使用中提醒的 `popup-shown`、`action=dismiss`、`action=quiet-on`、`popup-hidden-midshow`、`popup-suppressed reason=fullscreen-or-game`、`popup-suppressed reason=guard-init-error`（检测器加载失败）、`another-popup` 或 `error=quiet-on`。`quiet-return-popup.log` 继续记录回座浮窗，新增 `popup-suppressed reason=quiet-inactive` 与 `popup-auto-closed reason=quiet-inactive`（静音未生效时跳过、生效后关闭时自动收起），二者都会记录 `popup-closed result=...`。
 ### 指标从哪来、能到什么程度
 
 桥的 `GET /quiet/metrics` 返回 JSON，例如：
@@ -207,14 +207,14 @@ entity: switch.windows_quiet_<host>_quiet_mode
 ## 7. 排错
 
 - **集成添加时报无法连接**：先在 HA 主机上 `curl http://<windows-ip>:8765/quiet/status`；检查 `install.ps1 -Allow` 是否含 HA 的 IP，以及 Windows 防火墙是否放行 python。
-- **回到电脑时没有弹出提醒**：确认主开关为 `on` 且属性 `quiet_applied=true`、提醒开关为 `on`；需要先离开满「离开判定时间」（默认 120 秒），再回来操作键鼠，触发 `activity_guard_active` 由 `false` 到 `true`。检查 `quiet-activity-guard.log` 是否有 `return-popup-launched`，以及同目录 `quiet-return-popup.log` 是否有 `popup-shown`；浮窗不依赖 Windows 通知设置。若日志是 `popup-suppressed reason=fullscreen-or-game` 或 `popup-hidden-midshow`，说明当时前台确为全屏游戏/应用或检测器不可用，这是防打扰预期；另一个提醒仍在显示而日志为 `another-popup` 也属预期。提醒不会解除静音。
+- **回到电脑时没有弹出提醒**：确认主开关为 `on` 且属性 `quiet_applied=true`、提醒开关为 `on`；需要先离开满「离开判定时间」（默认 120 秒），再回来操作键鼠，触发 `activity_guard_active` 由 `false` 到 `true`。检查 `quiet-activity-guard.log` 是否有 `return-popup-launched`，以及同目录 `quiet-return-popup.log` 是否有 `popup-shown`；浮窗不依赖 Windows 通知设置。若日志是 `popup-suppressed reason=fullscreen-or-game` 或 `popup-hidden-midshow`，说明当时前台确为全屏游戏/应用或检测器不可用，这是防打扰预期；另一个提醒仍在显示而日志为 `another-popup` 也属预期。若是 `popup-suppressed reason=quiet-inactive` 或 `popup-auto-closed reason=quiet-inactive`，说明提醒触发时静音已关闭/被定时结束，浮窗按预期不显示或自动收起。提醒不会解除静音。
 - **到点仍在使用时没有出现「正在使用」提醒，或点了没有立即静音**：先确认当时确实在开始时间处于使用中（空闲小于离开判定时间且心跳新鲜）、提醒开关为开、原本没有静音；若已静音或提醒关闭本就不提示。检查 HA 日志的 `Scheduled quiet on skipped ... activity=active`；若出现 `In-use reminder not shown` 是桥未确认启动（不会静音或补开）。再看 `quiet-schedule-popup.log`：`popup-suppressed reason=fullscreen-or-game`、`guard-init-error` 或 `another-popup` 均表示有意不打扰；`popup-shown` 后才应看到按钮。点击后若出现 `error=quiet-on`，小窗会保留并显示桥的失败原因，按主开关/桥健康排错。
 - **到了开始时间没有自动开静音**：这是设计内的空闲门控。先确认当时键鼠空闲已达到「离开判定时间」（默认 120 秒）、`sensor`/桥指标显示 `activity_guard_alive=true`；查看 HA 日志中 `windows_quiet` 的 `Scheduled quiet on skipped`（正在使用或活动数据不可用、读取指标失败）或 `Scheduled quiet on failed`（到点发开关命令失败）。跳过不会补开；需要静音可点「正在使用」提醒上的「立即静音」，或随时手动打开开关/请求 `/quiet/on`。若结束时间没有关闭，检查日志中的 `Scheduled quiet off`，结束边界不受空闲限制。
 - **开关显示 OFF/ON 与物理状态**：0.5.0 的 `ON` 就表示深静音已实际生效；可用 `/quiet/metrics` 的 `quiet_applied` 与 `cpu_cap_percent` / `audio_muted` 复核。
 - **实体偶尔 unavailable 或刷新有延迟**：桥是单线程的，执行 `on/off` 时并发状态查询可能由代理短时返回上一次缓存；默认 30 秒轮询，命令后会立即请求刷新。若长时间不可用，检查看门狗状态与端口监听。
 - **重启后桥没起来**：检查计划任务 `WindowsQuietWatchdog` 和安装目录里的 `quiet-watchdog-state.json`（`bridgeHealthy`、`proxyHealthy`、`guardHealthy`）。默认安装目录是 `%LOCALAPPDATA%\Programs\WindowsQuietBridge`；旧版手工放在「启动」目录的脚本不参与自愈。
 - **一键安装或升级失败**：安装窗口会显示失败步骤和原因。确认解压完整（同目录应有 `bridge\install.ps1`）、网络可用于安装依赖，再重跑；升级前的旧运行时在同级 `.bak-<时间戳>`。不要手工删除 `.bak-*`。
-- **浮窗的「打开静音设置」是灰色或打开错误页面**：确认 Windows 安装包与 HA 集成都升级到 0.8.0，在 HA 重新加载该配置条目并检查安装目录的 `quiet-pair.json`（`source` 应为 `home_assistant`，URL 的 HA 主机地址必须是 Windows 浏览器可达的地址）；必要时用上面的手工后备配置。
+- **浮窗的「打开静音设置」是灰色或打开错误页面**：确认 Windows 安装包与 HA 集成都升级到 0.8.1，在 HA 重新加载该配置条目并检查安装目录的 `quiet-pair.json`（`source` 应为 `home_assistant`，URL 的 HA 主机地址必须是 Windows 浏览器可达的地址）；必要时用上面的手工后备配置。
 - 日志：HA 里看 `ha core logs | grep windows_quiet`；Windows 桥目录的 `quiet-watchdog.log`、`quiet-activity-guard.log`、`quiet-return-popup.log`、`quiet-schedule-popup.log` 分别记录看门狗、空闲观测、回到电脑时的提醒和到点仍在使用提醒（含防打扰自动隐藏）。
 
 ## 8. 安全说明

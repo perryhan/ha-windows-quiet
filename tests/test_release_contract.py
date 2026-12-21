@@ -969,7 +969,7 @@ class RepositoryContracts(unittest.TestCase):
         manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
         hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["domain"], "windows_quiet")
-        self.assertEqual(manifest["version"], "0.8.0")
+        self.assertEqual(manifest["version"], "0.8.1")
         self.assertEqual(manifest["iot_class"], "local_polling")
         self.assertEqual(hacs["name"], "Windows Quiet Mode")
         en = json.loads((PKG / "translations" / "en.json").read_text(encoding="utf-8"))
@@ -1124,6 +1124,16 @@ class OnboardingContracts(unittest.TestCase):
         bridge = (REPO / "bridge" / "ha-bridge.ps1").read_text(encoding="utf-8-sig")
         for token in ("function Invoke-InUseReminder", "'/quiet/remind'", "quiet-busy-popup.ps1", "accepted = $true", "reason = 'in_use'"):
             self.assertIn(token, bridge)
+
+    def test_return_popup_closes_when_quiet_is_no_longer_applied(self):
+        popup = (REPO / "bridge" / "quiet-return-popup.ps1").read_text(encoding="utf-8-sig")
+        for token in ("function Test-QuietReminderActive", "'quiet-mode.json'", "[bool]$state.wanted", "[bool]$state.applied", "-not [bool]$state.suspended", "popup-suppressed reason=quiet-inactive", "popup-auto-closed reason=quiet-inactive"):
+            self.assertIn(token, popup)
+        self.assertLess(popup.index("if (-not (Test-QuietReminderActive))"), popup.index("[void]$form.Show()"))
+        timer = popup[popup.index("$screenTimer.Add_Tick"):popup.index("$screenTimer.Start()")]
+        self.assertIn("if (-not (Test-QuietReminderActive))", timer)
+        self.assertIn("$form.Close()", timer)
+        self.assertIn("result=' + $script:popupResult", popup)
 
 if __name__ == "__main__":
     unittest.main()
