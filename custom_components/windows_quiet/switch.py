@@ -67,7 +67,10 @@ class QuietSwitch(QuietEntity, SwitchEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose the raw bridge answer plus the latest metrics for the card."""
         data = self.coordinator.data
-        attrs: dict[str, Any] = {"status_text": data.raw if data else ""}
+        attrs: dict[str, Any] = {
+            "status_text": data.raw if data else "",
+            "scheduled_on_pending": bool(self.coordinator.scheduled_on_pending),
+        }
         metrics = data.metrics if data else None
         if metrics:
             for key in _METRIC_ATTRIBUTES:
@@ -90,11 +93,15 @@ class QuietSwitch(QuietEntity, SwitchEntity):
 
     async def _async_apply(self, enable: bool) -> None:
         """Ask the bridge to switch, then refresh the state right away."""
-        try:
-            await self.coordinator.bridge.async_set_quiet(enable)
-        except QuietBridgeError as err:
-            raise HomeAssistantError(f"Windows quiet bridge: {err}") from err
-        await self.coordinator.async_request_refresh()
+        # Share the lock with the delayed schedule so a manual off cannot race
+        # with a retry that has already read idle metrics.
+        async with self.coordinator.schedule_lock:
+            try:
+                await self.coordinator.bridge.async_set_quiet(enable)
+            except QuietBridgeError as err:
+                raise HomeAssistantError(f"Windows quiet bridge: {err}") from err
+            self.coordinator.cancel_scheduled_start()
+            await self.coordinator.async_request_refresh()
 
 
 class QuietGuardSwitch(QuietEntity, SwitchEntity):

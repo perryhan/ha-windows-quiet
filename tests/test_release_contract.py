@@ -131,6 +131,7 @@ def _install_stubs():
     )
     event = _module("homeassistant.helpers.event")
     event.async_track_time_change = lambda hass, action, **kwargs: (lambda: None)
+    event.async_track_time_interval = lambda hass, action, interval: (lambda: None)
     helpers.event = event
     selector = _module("homeassistant.helpers.selector")
     selector.TimeSelector = lambda: "time_selector"
@@ -351,12 +352,35 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(QuietBridgeError, "HTTP 502"):
             await bridge.async_notify_busy()
 
+    async def test_quiet_on_reminder_accepts_only_explicit_scheduled_on_acknowledgement(self):
+        payload = {"ok": True, "accepted": True, "reason": "scheduled_on"}
+        bridge, session = bridge_with(FakeResponse(json.dumps(payload)))
+        self.assertEqual(await bridge.async_notify_scheduled_on(), payload)
+        self.assertEqual(session.calls[0][0], "http://quiet-host:8765/quiet/remind?reason=scheduled_on")
+        self.assertEqual(session.calls[0][1].total, 10)
+        for bad in (
+            {},
+            {"ok": False, "accepted": True, "reason": "scheduled_on"},
+            {"ok": True, "accepted": False, "reason": "scheduled_on"},
+            {"ok": True, "accepted": 1, "reason": "scheduled_on"},
+            {"ok": True, "accepted": True, "reason": "in_use"},
+            {"ok": True, "accepted": True},
+        ):
+            bridge, session = bridge_with(FakeResponse(json.dumps(bad)))
+            with self.subTest(bad=bad), self.assertRaisesRegex(QuietBridgeError, "did not accept quiet-on reminder"):
+                await bridge.async_notify_scheduled_on()
+        bridge, _ = bridge_with(FakeResponse("down", status=502))
+        with self.assertRaisesRegex(QuietBridgeError, "HTTP 502"):
+            await bridge.async_notify_scheduled_on()
+
+
 class _RecordingBridge:
     endpoint_key = "quiet-host:8765"
 
-    def __init__(self, fail_on=None, metrics=None, metrics_error=None, notify_error=None):
+    def __init__(self, fail_on=None, metrics=None, metrics_error=None, notify_error=None, scheduled_notify_error=None):
         self.fail_on = fail_on
         self.notify_error = notify_error
+        self.scheduled_notify_error = scheduled_notify_error
         self.metrics = metrics or {
             "activity_guard_alive": True,
             "user_idle_seconds": 120.0,
@@ -366,6 +390,7 @@ class _RecordingBridge:
         self.quiet_calls = []
         self.metrics_calls = 0
         self.notify_calls = 0
+        self.scheduled_notify_calls = 0
 
     async def async_get_metrics(self):
         self.metrics_calls += 1
@@ -384,18 +409,70 @@ class _RecordingBridge:
             raise self.notify_error
         return {"ok": True, "accepted": True, "reason": "in_use"}
 
+    async def async_notify_scheduled_on(self):
+        self.scheduled_notify_calls += 1
+        if self.scheduled_notify_error is not None:
+            raise self.scheduled_notify_error
+        return {"ok": True, "accepted": True, "reason": "scheduled_on"}
+
 
 class _RecordingCoordinator:
     def __init__(self, bridge):
         self.bridge = bridge
         self.refreshes = 0
+        self.scheduled_on_pending = False
+        self.scheduled_on_busy_notified = False
+        self.schedule_lock = asyncio.Lock()
+
+    def cancel_scheduled_start(self):
+        self.scheduled_on_pending = False
+        self.scheduled_on_busy_notified = False
 
     async def async_request_refresh(self):
         self.refreshes += 1
 
 
 class ScheduleTests(unittest.IsolatedAsyncioTestCase):
-    """Daily on/off clock, validation, and failure isolation."""
+    """Daily boundaries, delayed starts, retry, and failure isolation."""
+
+    IDLE = {
+        "activity_guard_alive": True,
+        "user_idle_seconds": 150.0,
+        "activity_guard_idle_seconds": 120,
+        "activity_guard_enabled": True,
+        "quiet_requested": False,
+        "quiet_applied": False,
+    }
+    ACTIVE = {**IDLE, "user_idle_seconds": 30.0}
+
+    def _setup_probe(self):
+        setup = types.ModuleType("windows_quiet_schedule_probe")
+        setup.__package__ = "windows_quiet"
+        setup.__file__ = str(PKG / "__init__.py")
+        exec(compile((PKG / "__init__.py").read_text(encoding="utf-8"), setup.__file__, "exec"), setup.__dict__)
+        return setup
+
+    def _register(self, bridge=None, *, options=None, hass=None):
+        bridge = bridge or _RecordingBridge()
+        coordinator = _RecordingCoordinator(bridge)
+        changes, intervals, unloads = [], [], []
+        event_module = sys.modules["homeassistant.helpers.event"]
+
+        def track_change(hass, action, **kwargs):
+            callback = (lambda: None)
+            changes.append((action, kwargs, callback))
+            return callback
+
+        def track_interval(hass, action, interval):
+            callback = (lambda: None)
+            intervals.append((action, interval, callback))
+            return callback
+
+        entry = types.SimpleNamespace(options=options or {"schedule_enabled": True}, async_on_unload=unloads.append)
+        with patch.object(event_module, "async_track_time_change", side_effect=track_change), patch.object(event_module, "async_track_time_interval", side_effect=track_interval):
+            setup = self._setup_probe()
+            setup._async_register_schedule(object() if hass is None else hass, entry, coordinator)
+        return bridge, coordinator, changes, intervals, unloads
 
     async def test_clock_parsing_and_cross_midnight_window(self):
         from datetime import time
@@ -404,14 +481,8 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(schedule.parse_clock("23:00"), time(23, 0))
         self.assertEqual(schedule.parse_clock("08:05:09"), time(8, 5, 9))
         self.assertEqual(schedule.parse_clock(time(7, 30)), time(7, 30))
-        self.assertEqual(
-            schedule.normalize_schedule("23:00", "08:30"),
-            ("23:00:00", "08:30:00"),
-        )
-        self.assertEqual(
-            schedule.normalize_schedule(time(23, 0, 15), "08:00:00"),
-            ("23:00:15", "08:00:00"),
-        )
+        self.assertEqual(schedule.normalize_schedule("23:00", "08:30"), ("23:00:00", "08:30:00"))
+        self.assertEqual(schedule.normalize_schedule(time(23, 0, 15), "08:00:00"), ("23:00:15", "08:00:00"))
         for bad in ("24:00", "23:60", "7:00", "23:00:60", "23:00:00:00", "abc", "", None, 2300):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 schedule.parse_clock(bad)
@@ -431,18 +502,11 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(schedule.quiet_start_allowed({**good, "activity_guard_alive": 1}))
         self.assertFalse(schedule.quiet_start_allowed({"activity_guard_alive": True, "user_idle_seconds": 500}))
         for key, bad in (
-            ("user_idle_seconds", None),
-            ("user_idle_seconds", True),
-            ("user_idle_seconds", "500"),
-            ("user_idle_seconds", -1),
-            ("user_idle_seconds", float("nan")),
-            ("user_idle_seconds", float("inf")),
-            ("activity_guard_idle_seconds", None),
-            ("activity_guard_idle_seconds", False),
-            ("activity_guard_idle_seconds", "120"),
-            ("activity_guard_idle_seconds", 0),
-            ("activity_guard_idle_seconds", -120),
-            ("activity_guard_idle_seconds", float("nan")),
+            ("user_idle_seconds", None), ("user_idle_seconds", True), ("user_idle_seconds", "500"),
+            ("user_idle_seconds", -1), ("user_idle_seconds", float("nan")), ("user_idle_seconds", float("inf")),
+            ("activity_guard_idle_seconds", None), ("activity_guard_idle_seconds", False),
+            ("activity_guard_idle_seconds", "120"), ("activity_guard_idle_seconds", 0),
+            ("activity_guard_idle_seconds", -120), ("activity_guard_idle_seconds", float("nan")),
             ("activity_guard_idle_seconds", float("inf")),
         ):
             with self.subTest(key=key, bad=bad):
@@ -450,208 +514,199 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
         for bad in (None, [], "metrics"):
             self.assertFalse(schedule.quiet_start_allowed(bad))
 
-    def _setup_probe(self):
-        setup = types.ModuleType("windows_quiet_schedule_probe")
-        setup.__package__ = "windows_quiet"
-        setup.__file__ = str(PKG / "__init__.py")
-        exec(compile((PKG / "__init__.py").read_text(encoding="utf-8"), setup.__file__, "exec"), setup.__dict__)
-        return setup
-
     async def test_disabled_invalid_and_enabled_registration(self):
-        registered = []
         event_module = sys.modules["homeassistant.helpers.event"]
+        seen = []
 
-        def record(hass, action, **kwargs):
-            callback = (lambda: None)
-            registered.append((hass, action, kwargs, callback))
-            return callback
+        def reject(*args, **kwargs):
+            seen.append((args, kwargs))
+            raise AssertionError("disabled or invalid schedule must register nothing")
 
-        with patch.object(event_module, "async_track_time_change", side_effect=record):
+        with patch.object(event_module, "async_track_time_change", side_effect=reject), patch.object(event_module, "async_track_time_interval", side_effect=reject):
             setup = self._setup_probe()
-            for options in ({}, {"schedule_enabled": False, "schedule_start": "23:00", "schedule_end": "08:00"}):
+            for options in ({}, {"schedule_enabled": False, "schedule_start": "23:00", "schedule_end": "08:00"}, {"schedule_enabled": True, "schedule_start": "08:00", "schedule_end": "08:00"}):
                 unloads = []
                 entry = types.SimpleNamespace(options=options, async_on_unload=unloads.append)
                 setup._async_register_schedule(object(), entry, _RecordingCoordinator(_RecordingBridge()))
-                self.assertEqual(registered, [])
                 self.assertEqual(unloads, [])
-            unloads = []
-            entry = types.SimpleNamespace(options={"schedule_enabled": True, "schedule_start": "08:00", "schedule_end": "08:00"}, async_on_unload=unloads.append)
-            setup._async_register_schedule(object(), entry, _RecordingCoordinator(_RecordingBridge()))
-            self.assertEqual(registered, [])
-            self.assertEqual(unloads, [])
+        self.assertEqual(seen, [])
 
-            bridge = _RecordingBridge()
-            coordinator = _RecordingCoordinator(bridge)
-            unloads = []
-            hass = object()
-            entry = types.SimpleNamespace(options={"schedule_enabled": True, "schedule_start": "23:00", "schedule_end": "08:30:15"}, async_on_unload=unloads.append)
-            setup._async_register_schedule(hass, entry, coordinator)
-            self.assertEqual([item[2] for item in registered], [
-                {"hour": 23, "minute": 0, "second": 0},
-                {"hour": 8, "minute": 30, "second": 15},
-            ])
-            self.assertEqual([item[0] for item in registered], [hass, hass])
-            self.assertEqual(unloads, [item[3] for item in registered])
+        bridge, coordinator, changes, intervals, unloads = self._register(options={"schedule_enabled": True, "schedule_start": "23:00", "schedule_end": "08:30:15"})
+        self.assertEqual([item[1] for item in changes], [
+            {"hour": 23, "minute": 0, "second": 0},
+            {"hour": 8, "minute": 30, "second": 15},
+        ])
+        self.assertEqual(len(intervals), 1)
+        self.assertEqual(intervals[0][1].total_seconds(), 15)
+        self.assertEqual(unloads, [item[2] for item in changes] + [intervals[0][2]])
 
-            marker = object()
-            await registered[0][1](marker)
-            await registered[1][1](marker)
-            self.assertEqual(bridge.quiet_calls, [True, False])
-            self.assertEqual(bridge.metrics_calls, 1)
-            self.assertEqual(coordinator.refreshes, 2)
+        marker = object()
+        await changes[0][0](marker)
+        await changes[1][0](marker)
+        self.assertEqual(bridge.quiet_calls, [True, False])
+        self.assertEqual(bridge.metrics_calls, 1)
+        self.assertEqual(coordinator.refreshes, 2)
+        self.assertFalse(coordinator.scheduled_on_pending)
 
-    async def test_scheduled_start_skips_when_active_or_activity_is_unavailable(self):
-        registered = []
-        event_module = sys.modules["homeassistant.helpers.event"]
-
-        def record(hass, action, **kwargs):
-            registered.append(action)
-            return lambda: None
-
-        with patch.object(event_module, "async_track_time_change", side_effect=record):
-            setup = self._setup_probe()
-            good = {
-                "activity_guard_alive": True,
-                "user_idle_seconds": 119.9,
-                "activity_guard_idle_seconds": 120,
-            }
-            cases = [
-                (good, None),
-                ({**good, "user_idle_seconds": 0.4}, None),
-                ({**good, "user_idle_seconds": 500, "activity_guard_alive": False}, None),
-                ({**good, "user_idle_seconds": 500, "activity_guard_idle_seconds": None}, None),
-                ({**good, "user_idle_seconds": None}, None),
-                ({**good}, QuietBridgeError("metrics down")),
-            ]
-            for metrics, metrics_error in cases:
-                bridge = _RecordingBridge(metrics=metrics, metrics_error=metrics_error)
-                coordinator = _RecordingCoordinator(bridge)
-                entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
-                registered.clear()
-                setup._async_register_schedule(object(), entry, coordinator)
-                await registered[0](None)
+    async def test_idle_start_applies_and_only_successful_reminder_enabled_shows_toast(self):
+        for enabled in (True, False, None):
+            metrics = {**self.IDLE, "activity_guard_enabled": enabled}
+            with self.subTest(enabled=enabled):
+                bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=metrics))
+                await changes[0][0](None)
+                self.assertEqual(bridge.quiet_calls, [True])
                 self.assertEqual(bridge.metrics_calls, 1)
-                self.assertEqual(bridge.quiet_calls, [])
-                self.assertEqual(coordinator.refreshes, 0)
-
-    async def test_scheduled_start_still_applies_after_full_idle_and_off_is_ungated(self):
-        registered = []
-        event_module = sys.modules["homeassistant.helpers.event"]
-        with patch.object(event_module, "async_track_time_change", side_effect=lambda hass, action, **kw: registered.append(action) or (lambda: None)):
-            setup = self._setup_probe()
-            bridge = _RecordingBridge(metrics={
-                "activity_guard_alive": True,
-                "user_idle_seconds": 120.0,
-                "activity_guard_idle_seconds": 120,
-                "activity_guard_active": False,
-            })
-            coordinator = _RecordingCoordinator(bridge)
-            entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
-            setup._async_register_schedule(object(), entry, coordinator)
-            await registered[0](None)
-            self.assertEqual(bridge.metrics_calls, 1)
-            self.assertEqual(bridge.quiet_calls, [True])
-            self.assertEqual(coordinator.refreshes, 1)
-            # The end boundary is not gated even if the user is active again.
-            bridge.metrics = {
-                "activity_guard_alive": True,
-                "user_idle_seconds": 0.0,
-                "activity_guard_idle_seconds": 120,
-            }
-            await registered[1](None)
-            self.assertEqual(bridge.metrics_calls, 1)
-            self.assertEqual(bridge.quiet_calls, [True, False])
-            self.assertEqual(coordinator.refreshes, 2)
-
-    async def test_scheduled_bridge_failure_does_not_raise_or_refresh(self):
-        registered = []
-        event_module = sys.modules["homeassistant.helpers.event"]
-
-        def record(hass, action, **kwargs):
-            callback = (lambda: None)
-            registered.append((action, kwargs))
-            return callback
-
-        with patch.object(event_module, "async_track_time_change", side_effect=record):
-            setup = self._setup_probe()
-            for enable, fail_on in ((True, True), (False, False)):
-                bridge = _RecordingBridge(fail_on=fail_on)
-                coordinator = _RecordingCoordinator(bridge)
-                entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
-                registered.clear()
-                setup._async_register_schedule(object(), entry, coordinator)
-                self.assertEqual([item[1] for item in registered], [
-                    {"hour": 23, "minute": 0, "second": 0},
-                    {"hour": 8, "minute": 0, "second": 0},
-                ])
-                callback = registered[0 if enable else 1][0]
-                await callback(None)
-                self.assertEqual(bridge.quiet_calls, [enable])
-                self.assertEqual(coordinator.refreshes, 0)
-
-    async def test_scheduled_busy_start_notifies_once_without_muting_or_refreshing(self):
-        registered = []
-        event_module = sys.modules["homeassistant.helpers.event"]
-        with patch.object(event_module, "async_track_time_change", side_effect=lambda hass, action, **kw: registered.append(action) or (lambda: None)):
-            setup = self._setup_probe()
-            active = {
-                "activity_guard_alive": True,
-                "user_idle_seconds": 30.0,
-                "activity_guard_idle_seconds": 120,
-                "activity_guard_enabled": True,
-            }
-            bridge = _RecordingBridge(metrics=active)
-            coordinator = _RecordingCoordinator(bridge)
-            entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
-            setup._async_register_schedule(object(), entry, coordinator)
-            await registered[0](None)
-            self.assertEqual(bridge.metrics_calls, 1)
-            self.assertEqual(bridge.notify_calls, 1)
-            self.assertEqual(bridge.quiet_calls, [])
-            self.assertEqual(coordinator.refreshes, 0)
-            notice_calls = bridge.notify_calls
-            for metrics, notify_error in (
-                ({**active, "activity_guard_enabled": False}, None),
-                ({**active, "activity_guard_enabled": None}, None),
-                ({**active, "quiet_requested": True}, None),
-                ({**active, "quiet_applied": True}, None),
-                (active, QuietBridgeError("bridge did not accept in-use reminder")),
-            ):
-                registered.clear()
-                bridge = _RecordingBridge(metrics=metrics, notify_error=notify_error)
-                coordinator = _RecordingCoordinator(bridge)
-                setup._async_register_schedule(object(), entry, coordinator)
-                await registered[0](None)
-                self.assertEqual(bridge.metrics_calls, 1)
-                self.assertEqual(bridge.quiet_calls, [])
-                self.assertEqual(coordinator.refreshes, 0)
-                notice_calls += bridge.notify_calls
-            # One successful request and one failed attempt; snoozed/disabled guards never request.
-            self.assertEqual(notice_calls, 2)
-
-    async def test_scheduled_idle_and_unverifiable_activity_do_not_notify(self):
-        registered = []
-        event_module = sys.modules["homeassistant.helpers.event"]
-        with patch.object(event_module, "async_track_time_change", side_effect=lambda hass, action, **kw: registered.append(action) or (lambda: None)):
-            setup = self._setup_probe()
-            base = {"activity_guard_alive": True, "user_idle_seconds": 120.0, "activity_guard_idle_seconds": 120, "activity_guard_enabled": True}
-            cases = (
-                (base, None, [True], 1),
-                ({"activity_guard_alive": False, "user_idle_seconds": 0.0, "activity_guard_idle_seconds": 120, "activity_guard_enabled": True}, None, [], 0),
-                ({"user_idle_seconds": 0.0}, None, [], 0),
-                (base, QuietBridgeError("metrics down"), [], 0),
-            )
-            for metrics, metrics_error, expected_quiet, expected_refreshes in cases:
-                registered.clear()
-                bridge = _RecordingBridge(metrics=metrics, metrics_error=metrics_error)
-                coordinator = _RecordingCoordinator(bridge)
-                entry = types.SimpleNamespace(options={"schedule_enabled": True}, async_on_unload=lambda cb: None)
-                setup._async_register_schedule(object(), entry, coordinator)
-                await registered[0](None)
-                self.assertEqual(bridge.metrics_calls, 1)
-                self.assertEqual(bridge.quiet_calls, expected_quiet)
+                self.assertEqual(bridge.scheduled_notify_calls, int(enabled is True))
                 self.assertEqual(bridge.notify_calls, 0)
-                self.assertEqual(coordinator.refreshes, expected_refreshes)
+                self.assertEqual(coordinator.refreshes, 1)
+                self.assertFalse(coordinator.scheduled_on_pending)
+                await intervals[0][0](None)
+                self.assertEqual(bridge.metrics_calls, 1)
+                self.assertEqual(bridge.quiet_calls, [True])
+
+        for flag in ("quiet_requested", "quiet_applied"):
+            with self.subTest(flag=flag):
+                bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics={**self.IDLE, flag: True}))
+                await changes[0][0](None)
+                self.assertEqual(bridge.quiet_calls, [])
+                self.assertEqual(bridge.notify_calls, 0)
+                self.assertEqual(bridge.scheduled_notify_calls, 0)
+                self.assertFalse(coordinator.scheduled_on_pending)
+                await intervals[0][0](None)
+                self.assertEqual(bridge.metrics_calls, 1)
+
+    async def test_active_start_delays_and_retries_until_idle_then_notifies(self):
+        bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=dict(self.ACTIVE)))
+        await changes[0][0](None)
+        self.assertEqual(bridge.metrics_calls, 1)
+        self.assertEqual(bridge.quiet_calls, [])
+        self.assertEqual(bridge.notify_calls, 1)
+        self.assertEqual(bridge.scheduled_notify_calls, 0)
+        self.assertEqual(coordinator.refreshes, 0)
+        self.assertTrue(coordinator.scheduled_on_pending)
+        retry = intervals[0][0]
+        # Still in use: retry reads facts again, but does not repeat the busy toast.
+        await retry(None)
+        self.assertEqual(bridge.metrics_calls, 2)
+        self.assertEqual(bridge.quiet_calls, [])
+        self.assertEqual(bridge.notify_calls, 1)
+        self.assertEqual(bridge.scheduled_notify_calls, 0)
+        self.assertTrue(coordinator.scheduled_on_pending)
+        # The same delayed start now completes once the threshold is reached.
+        bridge.metrics = dict(self.IDLE)
+        await retry(None)
+        self.assertEqual(bridge.metrics_calls, 3)
+        self.assertEqual(bridge.quiet_calls, [True])
+        self.assertEqual(bridge.notify_calls, 1)
+        self.assertEqual(bridge.scheduled_notify_calls, 1)
+        self.assertEqual(coordinator.refreshes, 1)
+        self.assertFalse(coordinator.scheduled_on_pending)
+        await retry(None)
+        self.assertEqual(bridge.metrics_calls, 3)
+        self.assertEqual(bridge.quiet_calls, [True])
+        self.assertEqual(bridge.scheduled_notify_calls, 1)
+
+    async def test_active_start_with_reminders_disabled_still_delays_until_idle(self):
+        for enabled in (False, None):
+            with self.subTest(enabled=enabled):
+                bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics={**self.ACTIVE, "activity_guard_enabled": enabled}))
+                await changes[0][0](None)
+                self.assertEqual(bridge.quiet_calls, [])
+                self.assertEqual(bridge.notify_calls, 0)
+                self.assertTrue(coordinator.scheduled_on_pending)
+                bridge.metrics = {**self.IDLE, "activity_guard_enabled": enabled}
+                await intervals[0][0](None)
+                self.assertEqual(bridge.quiet_calls, [True])
+                self.assertEqual(bridge.scheduled_notify_calls, 0)
+                self.assertEqual(coordinator.refreshes, 1)
+                self.assertFalse(coordinator.scheduled_on_pending)
+
+    async def test_unverifiable_activity_and_metrics_errors_delay_instead_of_cancelling(self):
+        cases = (
+            ({"activity_guard_alive": False, "user_idle_seconds": 0.0, "activity_guard_idle_seconds": 120}, None),
+            ({"activity_guard_alive": True, "user_idle_seconds": None, "activity_guard_idle_seconds": 120}, None),
+            ({"activity_guard_alive": True, "user_idle_seconds": 500, "activity_guard_idle_seconds": 120}, QuietBridgeError("metrics down")),
+        )
+        for metrics, metrics_error in cases:
+            with self.subTest(metrics=metrics, error=metrics_error):
+                bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=dict(metrics), metrics_error=metrics_error))
+                await changes[0][0](None)
+                self.assertEqual(bridge.metrics_calls, 1)
+                self.assertEqual(bridge.quiet_calls, [])
+                self.assertEqual(bridge.notify_calls, 0)
+                self.assertEqual(bridge.scheduled_notify_calls, 0)
+                self.assertTrue(coordinator.scheduled_on_pending)
+                bridge.metrics = dict(self.IDLE)
+                bridge.metrics_error = None
+                await intervals[0][0](None)
+                self.assertEqual(bridge.quiet_calls, [True])
+                self.assertEqual(bridge.scheduled_notify_calls, 1)
+                self.assertEqual(coordinator.refreshes, 1)
+                self.assertFalse(coordinator.scheduled_on_pending)
+
+    async def test_busy_toast_failure_is_optional_and_never_repeats(self):
+        bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=dict(self.ACTIVE), notify_error=QuietBridgeError("popup down")))
+        await changes[0][0](None)
+        self.assertEqual(bridge.notify_calls, 1)
+        self.assertTrue(coordinator.scheduled_on_pending)
+        await intervals[0][0](None)
+        self.assertEqual(bridge.notify_calls, 1)
+        bridge.metrics = dict(self.IDLE)
+        await intervals[0][0](None)
+        self.assertEqual(bridge.quiet_calls, [True])
+        self.assertEqual(bridge.scheduled_notify_calls, 1)
+        self.assertFalse(coordinator.scheduled_on_pending)
+
+    async def test_quiet_on_toast_failure_keeps_applied_quiet_and_clears_pending(self):
+        bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=dict(self.IDLE), scheduled_notify_error=QuietBridgeError("popup down")))
+        await changes[0][0](None)
+        self.assertEqual(bridge.quiet_calls, [True])
+        self.assertEqual(bridge.scheduled_notify_calls, 1)
+        self.assertEqual(coordinator.refreshes, 1)
+        self.assertFalse(coordinator.scheduled_on_pending)
+        await intervals[0][0](None)
+        self.assertEqual(bridge.metrics_calls, 1)
+
+    async def test_start_failure_retries_same_delayed_start_until_success(self):
+        bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=dict(self.IDLE), fail_on=True))
+        await changes[0][0](None)
+        self.assertEqual(bridge.quiet_calls, [True])
+        self.assertTrue(coordinator.scheduled_on_pending)
+        self.assertEqual(bridge.scheduled_notify_calls, 0)
+        self.assertEqual(coordinator.refreshes, 0)
+        await intervals[0][0](None)
+        self.assertEqual(bridge.quiet_calls, [True, True])
+        self.assertTrue(coordinator.scheduled_on_pending)
+        bridge.fail_on = None
+        await intervals[0][0](None)
+        self.assertEqual(bridge.quiet_calls, [True, True, True])
+        self.assertEqual(bridge.scheduled_notify_calls, 1)
+        self.assertEqual(coordinator.refreshes, 1)
+        self.assertFalse(coordinator.scheduled_on_pending)
+
+    async def test_end_boundary_clears_pending_and_off_is_ungated_even_on_failure(self):
+        bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=dict(self.ACTIVE)))
+        await changes[0][0](None)
+        self.assertTrue(coordinator.scheduled_on_pending)
+        await changes[1][0](None)
+        self.assertEqual(bridge.quiet_calls, [False])
+        self.assertFalse(coordinator.scheduled_on_pending)
+        self.assertFalse(coordinator.scheduled_on_busy_notified)
+        self.assertEqual(coordinator.refreshes, 1)
+        await intervals[0][0](None)
+        self.assertEqual(bridge.metrics_calls, 1)
+        self.assertEqual(bridge.quiet_calls, [False])
+
+        bridge, coordinator, changes, intervals, _ = self._register(_RecordingBridge(metrics=dict(self.ACTIVE), fail_on=False))
+        await changes[0][0](None)
+        self.assertTrue(coordinator.scheduled_on_pending)
+        await changes[1][0](None)
+        self.assertEqual(bridge.quiet_calls, [False])
+        self.assertFalse(coordinator.scheduled_on_pending)
+        self.assertEqual(coordinator.refreshes, 0)
+        await intervals[0][0](None)
+        self.assertEqual(bridge.metrics_calls, 1)
+        self.assertEqual(bridge.quiet_calls, [False])
 
     def test_activity_classification_is_tri_state(self):
         schedule = importlib.import_module("windows_quiet.schedule")
@@ -711,6 +766,13 @@ class FakeCoordinator:
         self.data = data
         self.bridge = bridge or FakeBridge()
         self.refreshes = 0
+        self.scheduled_on_pending = False
+        self.scheduled_on_busy_notified = False
+        self.schedule_lock = asyncio.Lock()
+
+    def cancel_scheduled_start(self):
+        self.scheduled_on_pending = False
+        self.scheduled_on_busy_notified = False
 
     async def async_request_refresh(self):
         self.refreshes += 1
@@ -782,7 +844,7 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coord.refreshes, 2)
         coord.data = QuietStatus(False, "OFF")
         self.assertFalse(ent.is_on)
-        self.assertEqual(ent.extra_state_attributes, {"status_text": "OFF"})
+        self.assertEqual(ent.extra_state_attributes, {"status_text": "OFF", "scheduled_on_pending": False})
 
     async def test_quiet_switch_wraps_errors_without_refresh(self):
         error = QuietBridgeError("rejected")
@@ -792,6 +854,27 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(HomeAssistantError, "bridge: rejected"):
             await ent.async_turn_on()
         self.assertEqual(coord.refreshes, 0)
+
+    async def test_manual_switch_clears_delayed_start_and_pending_attribute(self):
+        coord = live_coordinator()
+        ent = switch.QuietSwitch(coord)
+        for enable, pending in ((True, False), (False, True)):
+            coord.scheduled_on_pending = pending
+            coord.scheduled_on_busy_notified = True
+            if enable:
+                await ent.async_turn_on()
+            else:
+                await ent.async_turn_off()
+            self.assertFalse(coord.scheduled_on_pending)
+            self.assertFalse(coord.scheduled_on_busy_notified)
+            self.assertEqual(ent.extra_state_attributes["scheduled_on_pending"], False)
+        self.assertEqual(coord.bridge.quiet_calls, [True, False])
+        # A failed manual command does not silently cancel the pending schedule.
+        coord.scheduled_on_pending = True
+        coord.bridge = FakeBridge(QuietBridgeError("rejected"))
+        with self.assertRaises(HomeAssistantError):
+            await ent.async_turn_off()
+        self.assertTrue(coord.scheduled_on_pending)
 
     async def test_guard_switch_exposes_settings_without_suspending_quiet(self):
         coord = live_coordinator()
@@ -969,7 +1052,7 @@ class RepositoryContracts(unittest.TestCase):
         manifest = json.loads((PKG / "manifest.json").read_text(encoding="utf-8"))
         hacs = json.loads((REPO / "hacs.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["domain"], "windows_quiet")
-        self.assertEqual(manifest["version"], "0.8.1")
+        self.assertEqual(manifest["version"], "0.9.0")
         self.assertEqual(manifest["iot_class"], "local_polling")
         self.assertEqual(hacs["name"], "Windows Quiet Mode")
         en = json.loads((PKG / "translations" / "en.json").read_text(encoding="utf-8"))
@@ -1119,11 +1202,16 @@ class OnboardingContracts(unittest.TestCase):
             self.assertNotIn("SetForegroundWindow", popup, name)
             self.assertNotIn("SendKeys", popup, name)
         busy = (REPO / "bridge" / "quiet-busy-popup.ps1").read_text(encoding="utf-8-sig")
-        for token in ("Local\\WindowsQuietReturnPopup", "ShowWithoutActivation", "0x00000080 | 0x08000000", "正在使用，已延迟静音", "暂不静音", "立即静音", "/quiet/on", "QUIET ON", "action=quiet-on"):
+        for token in ("Local\\WindowsQuietReturnPopup", "ShowWithoutActivation", "0x00000080 | 0x08000000", "ValidateSet('in_use', 'scheduled_on')", "正在使用，已延迟静音", "稍后自动静音", "立即静音", "/quiet/on", "QUIET ON", "action=quiet-on", "夜间静音已开启", "知道了", "Test-QuietApplied", "quiet-mode.json", "WaitOne(1500)", "AddSeconds(10)", "popup-auto-closed mode=in_use reason=quiet-applied", "reason=timeout"):
             self.assertIn(token, busy)
+        self.assertNotIn("本次不会自动静音", busy)
         bridge = (REPO / "bridge" / "ha-bridge.ps1").read_text(encoding="utf-8-sig")
-        for token in ("function Invoke-InUseReminder", "'/quiet/remind'", "quiet-busy-popup.ps1", "accepted = $true", "reason = 'in_use'"):
+        for token in ("function Invoke-QuietReminder", "'/quiet/remind'", "quiet-busy-popup.ps1", "accepted = $true", "reason = $mode", "' -Mode ' + $mode", "scheduled_on"):
             self.assertIn(token, bridge)
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        for token in ("夜间静音已开启", "约每 15 秒", "稍后自动静音", "全屏游戏"):
+            self.assertIn(token, readme)
+        self.assertNotIn("不会稍后自动补开", readme)
 
     def test_return_popup_closes_when_quiet_is_no_longer_applied(self):
         popup = (REPO / "bridge" / "quiet-return-popup.ps1").read_text(encoding="utf-8-sig")

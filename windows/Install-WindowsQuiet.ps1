@@ -18,7 +18,7 @@ param(
   [ValidateRange(1,65535)][int]$Port = 8765
 )
 $ErrorActionPreference = 'Stop'
-$version = '0.8.1'
+$version = '0.9.0'
 $sourceBridge = Join-Path $PSScriptRoot 'bridge'
 $runtimeFiles = @(
   'audio-control.ps1', 'ha-bridge.ps1', 'ha-bridge.vbs', 'lan-proxy.py',

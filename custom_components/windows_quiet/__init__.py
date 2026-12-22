@@ -1,6 +1,8 @@
 """The Windows Quiet Mode integration."""
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
 import logging
 from functools import partial
 from urllib.parse import urlencode
@@ -9,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 
 from .const import (
     CONF_HOST,
@@ -60,7 +62,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: QuietConfigEntry) -> boo
 def _async_register_schedule(
     hass: HomeAssistant, entry: QuietConfigEntry, coordinator: QuietCoordinator
 ) -> None:
-    """Register the two daily boundaries of the built-in quiet schedule."""
+    """Register daily boundaries; delay an in-use start until the PC is idle."""
     options = entry.options
     if not options.get(CONF_SCHEDULE_ENABLED, DEFAULT_SCHEDULE_ENABLED):
         return
@@ -75,65 +77,107 @@ def _async_register_schedule(
         _LOGGER.warning("Quiet schedule ignored for %s: %s", coordinator.bridge.endpoint_key, err)
         return
 
-    async def _async_apply_scheduled(_now=None, *, enable: bool) -> None:
-        if enable:
+    async def _async_try_scheduled_on(now, *, initial: bool) -> None:
+        """Start when idle; otherwise keep one delayed start and retry later."""
+        async with coordinator.schedule_lock:
+            if not initial and not coordinator.scheduled_on_pending:
+                return
+            key = coordinator.bridge.endpoint_key
+            if initial:
+                coordinator.cancel_scheduled_start()
+            was_pending = coordinator.scheduled_on_pending
             try:
                 metrics = await coordinator.bridge.async_get_metrics()
             except QuietBridgeError as err:
-                _LOGGER.warning(
-                    "Scheduled quiet on skipped for %s: cannot verify activity: %s",
-                    coordinator.bridge.endpoint_key,
-                    err,
-                )
+                coordinator.scheduled_on_pending = True
+                if initial or not was_pending:
+                    _LOGGER.warning(
+                        "Scheduled quiet on delayed for %s: cannot verify activity; will retry: %s",
+                        key,
+                        err,
+                    )
                 return
+
             activity = quiet_start_status(metrics)
-            if activity != "idle":
+            already_active = (
+                metrics.get("quiet_requested") is True
+                or metrics.get("quiet_applied") is True
+            )
+            if already_active:
+                coordinator.cancel_scheduled_start()
+                if initial:
+                    _LOGGER.info("Scheduled quiet on skipped for %s: already active", key)
+                return
+
+            if activity == "idle":
+                try:
+                    await coordinator.bridge.async_set_quiet(True)
+                except QuietBridgeError as err:
+                    coordinator.scheduled_on_pending = True
+                    if initial or not was_pending:
+                        _LOGGER.warning(
+                            "Scheduled quiet on failed for %s; will retry: %s", key, err
+                        )
+                    return
+                delayed = was_pending
+                reminders_enabled = metrics.get("activity_guard_enabled") is True
+                coordinator.cancel_scheduled_start()
                 _LOGGER.info(
-                    "Scheduled quiet on skipped for %s: activity=%s "
-                    "(guard_alive=%r, idle=%r, threshold=%r)",
-                    coordinator.bridge.endpoint_key,
+                    "Scheduled quiet on at %s for %s%s",
+                    now,
+                    key,
+                    " (delayed until idle)" if delayed else "",
+                )
+                await coordinator.async_request_refresh()
+                if reminders_enabled:
+                    try:
+                        await coordinator.bridge.async_notify_scheduled_on()
+                    except QuietBridgeError as err:
+                        _LOGGER.warning("Quiet-on reminder not shown for %s: %s", key, err)
+                return
+
+            coordinator.scheduled_on_pending = True
+            if initial or not was_pending:
+                _LOGGER.info(
+                    "Scheduled quiet on delayed for %s: activity=%s "
+                    "(guard_alive=%r, idle=%r, threshold=%r); will retry until idle",
+                    key,
                     activity,
                     metrics.get("activity_guard_alive"),
                     metrics.get("user_idle_seconds"),
                     metrics.get("activity_guard_idle_seconds"),
                 )
-                already_active = (
-                    metrics.get("quiet_requested") is True
-                    or metrics.get("quiet_applied") is True
-                )
-                if (
-                    activity == "active"
-                    and not already_active
-                    and metrics.get("activity_guard_enabled") is True
-                ):
-                    try:
-                        await coordinator.bridge.async_notify_busy()
-                    except QuietBridgeError as err:
-                        # Optional desktop reminder; never turn a skipped start
-                        # into a quiet command or a failed scheduled callback.
-                        _LOGGER.warning(
-                            "In-use reminder not shown for %s: %s",
-                            coordinator.bridge.endpoint_key,
-                            err,
-                        )
-                return
-        try:
-            await coordinator.bridge.async_set_quiet(enable)
-        except QuietBridgeError as err:
-            _LOGGER.warning(
-                "Scheduled quiet %s failed for %s: %s",
-                "on" if enable else "off",
-                coordinator.bridge.endpoint_key,
-                err,
-            )
+            if (
+                activity == "active"
+                and metrics.get("activity_guard_enabled") is True
+                and not coordinator.scheduled_on_busy_notified
+            ):
+                coordinator.scheduled_on_busy_notified = True
+                try:
+                    await coordinator.bridge.async_notify_busy()
+                except QuietBridgeError as err:
+                    # A missing popup never turns a delayed start into a failed callback.
+                    _LOGGER.warning("In-use reminder not shown for %s: %s", key, err)
+
+    async def _async_apply_scheduled(_now=None, *, enable: bool) -> None:
+        if enable:
+            await _async_try_scheduled_on(_now, initial=True)
             return
-        _LOGGER.info(
-            "Scheduled quiet %s at %s for %s",
-            "on" if enable else "off",
-            _now,
-            coordinator.bridge.endpoint_key,
-        )
-        await coordinator.async_request_refresh()
+        async with coordinator.schedule_lock:
+            coordinator.cancel_scheduled_start()
+            key = coordinator.bridge.endpoint_key
+            try:
+                await coordinator.bridge.async_set_quiet(False)
+            except QuietBridgeError as err:
+                _LOGGER.warning("Scheduled quiet off failed for %s: %s", key, err)
+                return
+            _LOGGER.info("Scheduled quiet off at %s for %s", _now, key)
+            await coordinator.async_request_refresh()
+
+    async def _async_retry_scheduled_on(_now=None) -> None:
+        if not coordinator.scheduled_on_pending:
+            return
+        await _async_try_scheduled_on(_now, initial=False)
 
     for boundary, enable, label in ((start, True, "start"), (end, False, "end")):
         unsub = async_track_time_change(
@@ -151,6 +195,10 @@ def _async_register_schedule(
             coordinator.bridge.endpoint_key,
         )
 
+    unsub_retry = async_track_time_interval(
+        hass, _async_retry_scheduled_on, timedelta(seconds=15)
+    )
+    entry.async_on_unload(unsub_retry)
 
 async def _async_pair_popup(
     hass: HomeAssistant, coordinator: QuietCoordinator

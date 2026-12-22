@@ -320,21 +320,25 @@ function Invoke-PairPopup([string]$q) {
     return (@{ ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
   }
 }
-function Invoke-InUseReminder {
+function Invoke-QuietReminder([string]$q) {
+  $mode = 'in_use'
   try {
+    $rm = [regex]::Match($q, '(?i)[?&]reason=([^&]+)')
+    if ($rm.Success) { $mode = [System.Uri]::UnescapeDataString($rm.Groups[1].Value).ToLowerInvariant() }
+    if ($mode -notin @('in_use', 'scheduled_on')) { throw 'Unsupported reminder reason.' }
     $popup = Join-Path $PSScriptRoot 'quiet-busy-popup.ps1'
     if (-not (Test-Path -LiteralPath $popup -PathType Leaf)) { throw 'quiet-busy-popup.ps1 is missing.' }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'powershell.exe'
-    $psi.Arguments = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $popup + '" -BridgePort ' + $Port
+    $psi.Arguments = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $popup + '" -BridgePort ' + $Port + ' -Mode ' + $mode
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $proc = [System.Diagnostics.Process]::Start($psi)
-    if ($null -eq $proc) { throw 'Could not start the in-use reminder popup.' }
+    if ($null -eq $proc) { throw 'Could not start the schedule reminder popup.' }
     [void]$proc.Dispose()
-    return (@{ ok = $true; accepted = $true; reason = 'in_use' } | ConvertTo-Json -Compress)
+    return (@{ ok = $true; accepted = $true; reason = $mode } | ConvertTo-Json -Compress)
   } catch {
-    return (@{ ok = $false; accepted = $false; reason = 'in_use'; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
+    return (@{ ok = $false; accepted = $false; reason = $mode; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
   }
 }
 function Get-RuntimeMetricsJson {
@@ -424,7 +428,7 @@ try {
           '/quiet/off' { $body = Invoke-QuietOff }
           '/quiet/guard' { $body = Invoke-GuardConfig $q; $contentType = 'application/json; charset=utf-8' }
           '/quiet/pair' { $body = Invoke-PairPopup $q; $contentType = 'application/json; charset=utf-8' }
-          '/quiet/remind' { $body = Invoke-InUseReminder; $contentType = 'application/json; charset=utf-8' }
+          '/quiet/remind' { $body = Invoke-QuietReminder $q; $contentType = 'application/json; charset=utf-8' }
           '/quiet/_apply' { $body = Invoke-ApplyQuiet }
           '/quiet/_suspend' { $body = Invoke-SuspendQuiet }
           '/quiet/metrics' {

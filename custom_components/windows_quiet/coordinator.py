@@ -21,6 +21,7 @@ from .const import (
     GUARD_PATH,
     IN_USE_REMINDER_PATH,
     MAX_GUARD_IDLE_SECONDS,
+    SCHEDULED_ON_REMINDER_PATH,
     METRICS_PATH,
     MIN_GUARD_IDLE_SECONDS,
     PAIR_PATH,
@@ -183,6 +184,17 @@ class QuietBridge:
             raise QuietBridgeError(f"bridge did not accept in-use reminder: {data!r}")
         return data
 
+    async def async_notify_scheduled_on(self) -> dict[str, Any]:
+        """Ask the bridge to confirm a real scheduled quiet-on with a local toast."""
+        data = self._parse_guard(await self._async_get(SCHEDULED_ON_REMINDER_PATH))
+        if (
+            data.get("ok") is not True
+            or data.get("accepted") is not True
+            or data.get("reason") != "scheduled_on"
+        ):
+            raise QuietBridgeError(f"bridge did not accept quiet-on reminder: {data!r}")
+        return data
+
 
 class QuietCoordinator(DataUpdateCoordinator[QuietStatus]):
     """Poll the bridge for the current quiet-mode state and system metrics."""
@@ -205,6 +217,15 @@ class QuietCoordinator(DataUpdateCoordinator[QuietStatus]):
             update_interval=timedelta(seconds=scan_interval),
         )
         self.bridge = bridge
+        # In-memory state for a scheduled start delayed while the PC is in use.
+        self.scheduled_on_pending = False
+        self.scheduled_on_busy_notified = False
+        self.schedule_lock = asyncio.Lock()
+
+    def cancel_scheduled_start(self) -> None:
+        """Cancel a delayed start after a manual switch or the schedule end."""
+        self.scheduled_on_pending = False
+        self.scheduled_on_busy_notified = False
 
     async def _async_update_data(self) -> QuietStatus:
         try:
